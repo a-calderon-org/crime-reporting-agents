@@ -1,5 +1,3 @@
--r requirements-automation.txt
-
-# Local development and test tooling
+# Development and testing
 pytest==9.1.1
 pytest-asyncio==1.4.0
