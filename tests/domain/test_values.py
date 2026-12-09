@@ -1,5 +1,8 @@
 """Contract tests for immutable structured values (synthetic data only)."""
 
+import copy
+import pickle
+
 import pytest
 
 from src.domain import FrozenMap, freeze_value
@@ -125,3 +128,98 @@ def test_shared_but_acyclic_substructures_are_accepted():
 def test_error_messages_name_the_offending_path():
     with pytest.raises(TypeError, match=r"form\['items'\]\[1\]"):
         freeze_value({"items": [1, object()]}, "form")
+
+
+# --- Backing storage protection (regression for mutable ``_data``) -------------
+
+
+def test_backing_storage_rejects_item_assignment():
+    frozen = FrozenMap({"x": 1})
+    with pytest.raises(TypeError):
+        frozen._data["x"] = 2
+    with pytest.raises(TypeError):
+        frozen._data["new"] = 3
+    assert dict(frozen) == {"x": 1}
+
+
+def test_backing_storage_rejects_item_deletion():
+    frozen = FrozenMap({"x": 1})
+    with pytest.raises(TypeError):
+        del frozen._data["x"]
+    assert dict(frozen) == {"x": 1}
+
+
+def test_backing_storage_offers_no_mutating_methods():
+    frozen = FrozenMap({"x": 1})
+    for method in ("update", "clear", "pop", "popitem", "setdefault"):
+        assert not hasattr(frozen._data, method)
+
+
+def test_mutating_the_original_input_dictionary_cannot_change_the_map():
+    source = {"x": 1, "nested": {"y": 2}}
+    frozen = FrozenMap(source)
+    original_hash = hash(frozen)
+    source["x"] = 99
+    source["added"] = True
+    source["nested"]["y"] = 99
+    assert dict(frozen) == {"x": 1, "nested": FrozenMap({"y": 2})}
+    assert hash(frozen) == original_hash
+
+
+def test_mutating_a_dictionary_given_to_the_internal_helper_cannot_change_the_map():
+    source = {"x": 1}
+    frozen = FrozenMap._from_frozen(source)
+    original_hash = hash(frozen)
+    source["x"] = 2
+    source["added"] = 3
+    del source["x"]
+    assert dict(frozen) == {"x": 1}
+    assert hash(frozen) == original_hash
+
+
+def test_nested_frozen_map_backing_storage_cannot_be_mutated():
+    frozen = freeze_value({"outer": {"inner": {"k": 1}}})
+    inner = frozen["outer"]["inner"]
+    with pytest.raises(TypeError):
+        inner._data["k"] = 2
+    with pytest.raises(TypeError):
+        frozen["outer"]._data["inner"] = None
+    assert inner["k"] == 1
+
+
+def test_failed_mutation_attempts_leave_contents_and_hash_unchanged():
+    frozen = FrozenMap({"x": 1, "nested": {"y": [1, 2]}})
+    original_hash = hash(frozen)
+    attempts = (
+        lambda: frozen._data.__setitem__("x", 2),
+        lambda: frozen._data.__delitem__("x"),
+        lambda: frozen["nested"]._data.__setitem__("y", ()),
+        lambda: setattr(frozen, "_data", {}),
+        lambda: setattr(frozen, "_hash", 0),
+    )
+    for attempt in attempts:
+        with pytest.raises((TypeError, AttributeError)):
+            attempt()
+    assert dict(frozen) == {"x": 1, "nested": FrozenMap({"y": (1, 2)})}
+    assert hash(frozen) == original_hash
+    assert hash(frozen) == hash(FrozenMap({"x": 1, "nested": {"y": [1, 2]}}))
+
+
+def test_equal_maps_have_equal_hashes_regardless_of_insertion_order():
+    first = FrozenMap({"a": 1, "b": [1, {"c": None}], "d": "x"})
+    second = FrozenMap({"d": "x", "b": [1, {"c": None}], "a": 1})
+    assert first == second
+    assert hash(first) == hash(second)
+    assert len({first, second}) == 1
+
+
+def test_representation_copy_and_pickle_behavior_is_preserved():
+    frozen = FrozenMap({"x": 1, "nested": {"y": 2}})
+    assert repr(frozen) == "FrozenMap({'x': 1, 'nested': FrozenMap({'y': 2})})"
+    assert copy.copy(frozen) is frozen
+    assert copy.deepcopy(frozen) is frozen
+    restored = pickle.loads(pickle.dumps(frozen))
+    assert restored == frozen
+    assert hash(restored) == hash(frozen)
+    with pytest.raises(TypeError):
+        restored._data["x"] = 2

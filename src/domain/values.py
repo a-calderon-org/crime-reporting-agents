@@ -16,6 +16,7 @@ not read value equality as semantic agreement.
 
 import math
 from collections.abc import Iterator, Mapping
+from types import MappingProxyType
 from typing import Any, Union
 
 StructuredValue = Union[None, bool, int, float, str, tuple["StructuredValue", ...], "FrozenMap"]
@@ -36,10 +37,16 @@ class FrozenMap(Mapping[str, StructuredValue]):
         object.__setattr__(self, "_hash", frozen._hash)
 
     @classmethod
-    def _from_frozen(cls, data: dict[str, StructuredValue]) -> "FrozenMap":
+    def _from_frozen(cls, data: Mapping[str, StructuredValue]) -> "FrozenMap":
+        """Build from already-frozen values, copying ``data`` into private storage.
+
+        The copy is owned by the instance and reachable only through a read-only
+        proxy, so neither the caller's mapping nor ``_data`` can change it.
+        """
+        private = dict(data)
         instance = object.__new__(cls)
-        object.__setattr__(instance, "_data", data)
-        object.__setattr__(instance, "_hash", hash(frozenset(data.items())))
+        object.__setattr__(instance, "_data", MappingProxyType(private))
+        object.__setattr__(instance, "_hash", hash(frozenset(private.items())))
         return instance
 
     def __getitem__(self, key: str) -> StructuredValue:
@@ -55,7 +62,7 @@ class FrozenMap(Mapping[str, StructuredValue]):
         return self._hash
 
     def __repr__(self) -> str:
-        return f"FrozenMap({self._data!r})"
+        return f"FrozenMap({dict(self._data)!r})"
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError("FrozenMap is immutable")
