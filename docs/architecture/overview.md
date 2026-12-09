@@ -34,7 +34,7 @@ Every document in this directory labels components with one of three statuses.
 | **Planned: Phase 02** | A contract (interface and data shape) is to be defined and tested in Phase 02. No concrete runtime behavior accompanies it. |
 | **Planned: later phases** | A concrete implementation to be built after the contracts exist. |
 
-A component labelled as planned is not operational. Nothing described in this directory other than the items in [Current Implementation Status](#current-implementation-status) can be executed today.
+A component labelled as planned is not operational. Nothing described in this directory other than the items in [Current Implementation Status](#current-implementation-status) can be executed today. The domain contracts are data representations: they can be constructed and validated but perform no workflow.
 
 ## Approved Architecture
 
@@ -46,8 +46,8 @@ The components operate within a **single Python process** and call one another t
 
 | # | Component | Role | Status |
 |---|---|---|---|
-| 1 | Multimodal input layer | Turns text, audio, forms, and documents into input artifacts | Planned: Phase 02 (contracts), later phases (processing) |
-| 2 | Conversation state and case context | Holds the consolidated case information and the state of the interaction | Planned: Phase 02 (contracts), later phases (behavior) |
+| 1 | Multimodal input layer | Turns text, audio, forms, and documents into input artifacts | Input artifact contract implemented; later phases (processing) |
+| 2 | Conversation state and case context | Holds the consolidated case information and the state of the interaction | Domain contracts implemented; later phases (behavior) |
 | 3 | Central orchestrator | Coordinates agent execution for one report | Planned: Phase 02 (contracts), later phases (strategies) |
 | 4 | Introduction Agent | Produces the introductory section | Planned: Phase 02 (contract), later phases (agent) |
 | 5 | Development Agent | Produces the main narrative section | Planned: Phase 02 (contract), later phases (agent) |
@@ -55,7 +55,7 @@ The components operate within a **single Python process** and call one another t
 | 7 | Skills registry and declarative skills | Supplies versioned `SKILL.md` instructions to agents | Planned: Phase 02 (contracts), later phases (registry and skills) |
 | 8 | Model gateway and provider abstraction | Single inference boundary used by agents | Planned: Phase 02 (contracts), later phases (gateway) |
 | 9 | Local and remote model adapters | Isolate provider-specific details | Planned: later phases. `src/model_runner.py` is a technical reference only |
-| 10 | Report assembly and export | Combines sections into a report and serializes it as JSON, PDF, or DOCX | Planned: Phase 02 (structure contracts), later phases (assembly and export) |
+| 10 | Report assembly and export | Combines sections into a report and serializes it as JSON, PDF, or DOCX | Report structure contracts implemented; later phases (assembly and export) |
 | 11 | Experimental execution infrastructure | Runs configured experiments and benchmarks | Planned: Phase 02 (configuration contracts), later phases (runner) |
 | 12 | Independent evaluation and human review | Assesses generated artifacts outside the generation workflow | Planned: later phases |
 | 13 | Execution trace and research artifacts | Records the conditions and outputs of every run | Planned: Phase 02 (contracts), later phases (collection) |
@@ -114,7 +114,7 @@ The dotted arrows are one-way emissions: a component hands records to the trace 
 
 ## Current Implementation Status
 
-The repository contains a minimal foundation. It contains no part of the architecture above that can be run as a multi-agent system.
+The repository contains a minimal foundation and the domain contracts. It contains no part of the architecture above that can be run as a multi-agent system.
 
 | Item | Status | Notes |
 |---|---|---|
@@ -122,9 +122,11 @@ The repository contains a minimal foundation. It contains no part of the archite
 | `src/utils.py` | Implemented | Loads `config/models.yaml`. |
 | `config/models.yaml` | Implemented | Initial operational model list; not the final experimental selection. |
 | `profiles/` | Implemented (empty) | Placeholder for future research profiles. No schema exists. |
+| `src/domain/` | Implemented | Immutable domain contracts for inputs, case information, clarification, conversation state, and report structure. Data and structural validation only; no behavior. See [contracts.md](contracts.md#domain-contracts). |
+| `tests/domain/` | Implemented | Contract tests for the domain entities, using synthetic data only. Run locally; not part of continuous integration. |
 | `.github/workflows/ci.yml` | Implemented | Static validation only. |
 | Architectural documentation | Implemented (this directory) | Describes the target architecture. It is documentation, not code. |
-| Everything in the component table above | Not implemented | See the statuses in the table. |
+| Everything else in the component table above | Not implemented | See the statuses in the table. |
 
 ## Architectural Constraints
 

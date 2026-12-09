@@ -1,6 +1,6 @@
 # Information Flows and Conversational Boundaries
 
-This document describes how information moves through the system, and where the conversational boundaries lie. All flows described here are **Planned**: no flow is operational today. See [overview.md](overview.md#status-terminology) for status terminology and [contracts.md](contracts.md) for the concepts involved.
+This document describes how information moves through the system, and where the conversational boundaries lie. All flows described here are **Planned**: no flow is operational today. The data they carry is represented by the implemented domain contracts. See [overview.md](overview.md#status-terminology) for status terminology and [contracts.md](contracts.md) for the concepts involved.
 
 ## Conversational Concepts
 
