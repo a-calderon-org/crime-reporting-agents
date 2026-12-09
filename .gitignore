@@ -1,40 +1,129 @@
-# MacOS
+# =============================================================================
+# Operating system artifacts
+# =============================================================================
 .DS_Store
+._*
+.Spotlight-V100/
+.Trashes/
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.fuse_hidden*
+.nfs*
+*.tmp
 
-# Benchmark outputs
-outputs/*
-!outputs/.gitkeep
-results/
-reports/
-
-#fine-tuning 
-!finetuning/checkpoint/.gitkeep
-!finetuning/rejected_reports/.gitkeep
-!finetuning/approved_reports/.gitkeep
-
-# Local models
-models/*
-!models/.gitkeep
-
-# Data sensitive / local
-data/raw/
-*.jsonl.bak
-
-# Python
+# =============================================================================
+# Python artifacts
+# =============================================================================
 __pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environments
 .venv/
 .venv*/
-.pytest_cache/
-.env
-config/portable.local.json
-local-inputs/
-local-outputs/
+/venv/
+/env/
 
-# Browser automation state (local and potentially sensitive)
-.browser_profiles/
-.playwright-browsers/
-playwright/.auth/
-storage_state*.json
-*.sqlite
-*.sqlite-shm
-*.sqlite-wal
+# Build, distribution, and packaging metadata
+/build/
+/dist/
+/wheels/
+.eggs/
+*.egg
+*.egg-info/
+
+# =============================================================================
+# Development and testing
+# =============================================================================
+# Testing and coverage
+.pytest_cache/
+.tox/
+.nox/
+.hypothesis/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Static analysis
+.mypy_cache/
+.ruff_cache/
+.pytype/
+.pyre/
+
+# Temporary editor files
+*.swp
+*.swo
+*~
+.#*
+\#*#
+
+# =============================================================================
+# Secrets and local configuration
+# =============================================================================
+# Environment files (example files stay versionable)
+.env
+.env.*
+*.env
+.envrc
+!.env.example
+!.env.*.example
+
+# Local configuration overrides
+*.local.json
+*.local.yaml
+*.local.yml
+*.local.toml
+
+# Credentials, private keys, and certificates
+/secrets/
+.netrc
+credentials.json
+credentials.yaml
+credentials.yml
+*_credentials.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_ed25519
+
+# =============================================================================
+# AI model artifacts
+# =============================================================================
+# Downloaded weights
+*.safetensors
+*.gguf
+*.ggml
+*.pt
+*.pth
+*.ckpt
+*.onnx
+pytorch_model*.bin
+
+# Model caches, checkpoints, and temporary inference files
+/models/
+/.cache/
+/.hf_cache/
+models--*/
+/checkpoints/
+checkpoint-[0-9]*/
+/offload/
+
+# =============================================================================
+# Runtime artifacts
+# =============================================================================
+# Only transient root-level locations are ignored. Results selected as
+# reproducibility evidence belong in a versioned location outside these paths.
+/tmp/
+/outputs/
+/logs/
+/generated_reports/
+*.log
