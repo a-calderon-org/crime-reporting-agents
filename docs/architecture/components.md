@@ -1,0 +1,153 @@
+# Components and Dependency Boundaries
+
+This document defines the responsibility of each logical component and the dependency boundaries between them. For the overall picture and the status terminology, see [overview.md](overview.md). For the conceptual contracts exchanged between components, see [contracts.md](contracts.md).
+
+All components are **Planned**. Their status is given in [overview.md](overview.md#logical-components); none is operational today.
+
+## Component Responsibilities
+
+### 1. Multimodal Input Layer
+
+- **Responsibility:** accept text, audio, structured forms, and documents, and turn each into an `InputArtifact` that keeps a reference to its original source and its language.
+- **Produces:** input artifacts and the candidate facts extracted from them.
+- **Does not:** generate report content, call report-generation agents, or decide what is missing from a case.
+- **Independence:** input processing is independent of the report-generation agents. Changing how an input is processed does not change any agent.
+
+### 2. Conversation State and Case Context
+
+- **Responsibility:** keep conversation history, conversation state, the consolidated case context, the original input artifacts, and pending clarification requests as separate, related concepts. Identify missing and contradictory information and raise clarification requests.
+- **Produces:** the `CaseContext` from which agents receive their context, and `ClarificationRequest` items.
+- **Does not:** write report narrative or choose models.
+- **Boundary:** clarification is bounded. When information cannot be supplied, it remains explicitly unresolved in the case context.
+
+### 3. Central Orchestrator
+
+- **Responsibility:** coordinate the generation of one report: choose which agents run and in what order, distribute context, apply the configured model and skill assignments, handle clarification, collect section results, propagate failures, and emit trace records.
+- **Interface:** a strategy-neutral orchestration contract, so that deterministic and LLM-based strategies can both be used. See [orchestration.md](orchestration.md).
+- **Does not:** call providers directly, parse input media, render documents, or read evaluation results.
+
+### 4–6. Introduction, Development, and Conclusion Agents
+
+All three conform to one common execution contract.
+
+| Agent | Produces | Must not |
+|---|---|---|
+| Introduction Agent | The introductory section, from the relevant case information and initial circumstances | Include narrative that belongs to the main account |
+| Development Agent | The main narrative of the reported events and relevant circumstances | Present generated narrative as verified fact |
+| Conclusion Agent | The closing section, from the available case information | Invent investigative actions or state unsupported legal conclusions |
+
+Each agent receives explicitly defined context, an assigned model reference, and assigned skills, and returns a structured section result. Specialization results from responsibilities, assigned context, instructions, and skills. The three agents do not form an implementation hierarchy.
+
+### 7. Skills Registry and Declarative Skills
+
+- **Responsibility:** provide reusable, versioned, declarative skills stored as `SKILL.md` files, and resolve which skills are assigned to which agent in a run.
+- **Properties of a skill:** identifiable, versionable, reusable, independently configurable, associated with defined responsibilities and inputs, and traceable in execution records.
+- **Boundary:** skills are separate from agent implementation code. A skill cannot execute arbitrary code, access credentials, select providers, or modify experimental conditions. It is instruction content, not behavior.
+
+### 8. Model Gateway and Provider Abstraction
+
+- **Responsibility:** be the single inference boundary used by agents. It accepts provider-independent inference requests, routes them to the configured model adapter, and returns provider-independent responses.
+- **Carries:** model identification and revision references, declared capabilities and limitations, requested and effective inference parameters, observable token usage and latency, and structured execution failures.
+- **Boundary:** unsupported capabilities or parameters produce an explicit outcome and are never silently discarded. Single-model and multi-model configurations are both expressible.
+
+### 9. Local and Remote Model Adapters
+
+- **Responsibility:** implement the inference contract for one provider or runtime and isolate everything specific to it, including SDKs, authentication, request formats, and device handling.
+- **Boundary:** only adapters may depend on provider SDKs or runtimes. Credentials needed by an adapter are supplied through operational configuration or the environment and never appear in execution records.
+- **Current state:** no adapter exists. `src/model_runner.py` is a technical reference for local inference and is not an adapter.
+
+### 10. Report Assembly and Export
+
+- **Responsibility:** assemble section results into a structured `ReportDocument`, then serialize or render it as JSON, PDF, or DOCX.
+- **Boundary:** assembly consumes structured section results only. The structured representation is independent of any presentation format, and each output format is a separate serialization of it.
+
+### 11. Experimental Execution Infrastructure
+
+- **Responsibility:** run configured experiments: select the architecture variant, the model assignments, the skill assignments, the orchestration strategy, and the context distribution strategy through explicit configuration, run it over synthetic cases, and keep the runs traceable.
+- **Does not:** change conditions in response to results, and does not evaluate report quality.
+
+### 12. Independent Evaluation and Human Review
+
+- **Responsibility:** assess generated reports and execution records after the fact, through human review and independent evaluation procedures.
+- **Boundary:** it consumes generated artifacts without being part of the generation workflow. See [experimental-architecture.md](experimental-architecture.md#independent-evaluation-boundary).
+
+### 13. Execution Trace and Research Artifacts
+
+- **Responsibility:** receive and keep the records that describe each run and the artifacts it produced, so that results can be tied to the conditions that produced them.
+- **Boundary:** records are written one way from the generation side. Unavailable measurements are represented as unavailable. Records contain no credentials or secrets.
+
+## Dependency Boundaries
+
+The following rules apply to all components.
+
+1. Agents depend on common contracts, not on concrete model providers.
+2. Model adapters isolate provider-specific implementation details. Only adapters may import provider SDKs.
+3. Agents receive explicitly defined context and assigned skills. They do not reach into shared mutable state.
+4. The central orchestrator coordinates execution. Agents do not select or invoke one another.
+5. Skills remain separate from agent implementation code.
+6. Input processing is independent of the report-generation agents.
+7. Report assembly consumes structured section results.
+8. Operational configuration (`config/`) is separate from research profiles (`profiles/`). See [configuration.md](configuration.md).
+9. Experimental execution controls the selected architecture and model assignments through explicit configuration.
+10. Independent evaluation consumes generated artifacts. It is not part of the generation workflow.
+11. Generation components must not depend on evaluation results.
+12. Circular dependencies between major components are avoided.
+
+### Dependency Direction
+
+An arrow means "depends on" (imports or calls). The graph is acyclic. Contracts are a leaf: they depend on no component.
+
+```mermaid
+flowchart TD
+    EXP["Experimental execution"]
+    ORCH["Central orchestrator"]
+    AGENTS["Agents"]
+    SKILLS["Skills registry"]
+    GW["Model gateway"]
+    ADAPT["Model adapters"]
+    IN["Input layer"]
+    CTX["Conversation state and case context"]
+    ASM["Report assembly and export"]
+    EVAL["Independent evaluation"]
+    CON["Common contracts"]
+
+    EXP --> ORCH
+    EXP --> CON
+    ORCH --> AGENTS
+    ORCH --> CTX
+    ORCH --> ASM
+    ORCH --> CON
+    AGENTS --> SKILLS
+    AGENTS --> CON
+    GW --> ADAPT
+    GW --> CON
+    ADAPT --> CON
+    IN --> CON
+    CTX --> CON
+    ASM --> CON
+    SKILLS --> CON
+    EVAL --> CON
+```
+
+Notes on reading the graph:
+
+- Agents reach models only through the model-gateway contract in `CON`. The orchestrator supplies the gateway to agents at run time; no agent imports `GW` or `ADAPT`.
+- The input layer and the conversation state feed the orchestrator through the case-context contract; neither depends on any agent.
+- Evaluation has no inbound arrow from any generation component, and no generation component has an arrow to evaluation. Evaluation reads artifacts through the trace and artifact contracts.
+- The trace contract is part of `CON`. Components emit records through it; no component reads records back during generation.
+
+## Component Interaction Summary
+
+| From | To | Through |
+|---|---|---|
+| Input layer | Case context | Input artifacts and candidate facts |
+| Case context | Orchestrator | Consolidated case context and open clarifications |
+| Orchestrator | Agents | Explicit context, model reference, assigned skills |
+| Agents | Model gateway | Provider-independent inference requests |
+| Model gateway | Model adapters | The inference contract |
+| Agents | Orchestrator | Structured section results |
+| Orchestrator | Report assembly | Structured section results |
+| Report assembly | Export | Structured report document |
+| Experimental execution | Orchestrator | Explicit experiment configuration |
+| Generation components | Trace | One-way execution records |
+| Trace and report artifacts | Evaluation and review | Read-only artifacts |

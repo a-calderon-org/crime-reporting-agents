@@ -1,0 +1,135 @@
+# Experimental Architecture
+
+This document describes the architectural support required for benchmarking and controlled ablation studies, the boundary around independent evaluation, and the traceability of runs. All of it is **Planned**; no experiment infrastructure, dataset, metric, or evaluator exists today. See [overview.md](overview.md#status-terminology) for status terminology.
+
+All experimental data is synthetic. Real police data, confidential institutional information, and personal information from actual criminal investigations are excluded.
+
+## Experimental Aims
+
+The architecture lets researchers separate the effects of:
+
+- Model selection.
+- Agent decomposition.
+- Skills.
+- Orchestration strategy.
+- Context distribution.
+- Computational budget.
+
+It supports findings that confirm or reject the research hypotheses. A monolithic baseline is part of the design, and multi-agent generation is not assumed to be superior.
+
+## Experimental Configurations
+
+Each configuration is an explicit set of conditions. The following are supported by the architecture.
+
+| Configuration | Description |
+|---|---|
+| Monolithic single-generation baseline | One model generates the whole report in a single generation, without agent decomposition. |
+| Single-model multi-agent | The same model serves all agents. |
+| Multi-model multi-agent | Different models are assigned to different agents. |
+| Skills enabled or disabled | Agents run with or without their assigned skills. |
+| Deterministic versus LLM-based orchestration | The orchestration strategy is varied. See [orchestration.md](orchestration.md). |
+| Context distribution strategies | The way case context is divided and given to agents is varied. |
+
+These are independent factors. A researcher changes one while holding the others fixed, or varies several in a planned design.
+
+### Computational Budget Comparisons
+
+The architecture supports two kinds of comparison:
+
+- **Equivalent computational budget.** Configurations are compared at a matched budget, so that differences are not explained by one configuration using more computation. A budget is expressed through quantities that the execution record captures, such as the number of generations and available token usage.
+- **Natural execution configuration.** Each configuration runs as it naturally would, and its resource consumption is observed and recorded.
+
+The monolithic baseline takes part in both comparisons.
+
+## Experimental Flow
+
+```mermaid
+flowchart TD
+    DEF["Experiment definition<br/>(explicit configuration)"]
+    CASES["Synthetic cases"]
+    RUN["Experimental execution"]
+    GEN["Generation workflow<br/>(orchestrator, agents, gateway)"]
+    REC["Execution records"]
+    ART["Generated report artifacts"]
+    EVAL["Independent evaluation<br/>and human review"]
+    PROF["Research profiles<br/>(descriptive)"]
+
+    DEF --> RUN
+    CASES --> RUN
+    RUN --> GEN
+    GEN --> ART
+    GEN -.->|"emits"| REC
+    REC --> EVAL
+    ART --> EVAL
+    EVAL --> PROF
+```
+
+Information flows one way. Evaluation outputs and research profiles do not return to the experiment definition or to the generation workflow.
+
+## Explicit Configurability
+
+- Every experimental condition is set by explicit configuration. There are no implicit defaults that change a condition.
+- A run is fully described by its configuration plus the record of what executed. Together they are enough to attribute a result to its conditions.
+- Experimental execution selects the architecture variant, the model assignments, the skill assignments, the orchestration strategy, and the context distribution strategy only through that configuration.
+- Conditions are not altered during a run, and not adjusted between runs by anything the system observed.
+
+## Independent Evaluation Boundary
+
+Evaluation and human review are independent of report generation.
+
+- Evaluation and human review consume generated artifacts and execution records after the fact.
+- Generation components do not depend on evaluation results, and evaluation is not part of the generation workflow.
+- Evaluation does not run inside an orchestrated report-generation run.
+
+The architecture **excludes**:
+
+- Automated report-quality evaluator agents within the generation workflow.
+- Automatic report adjudication.
+- Evaluation-driven automatic correction loops.
+- Adaptive model selection based on previous evaluation results.
+- Automated training or fine-tuning.
+- Feedback-driven optimization during controlled trials.
+
+The following are **permitted** architectural responsibilities and remain distinct from report-quality evaluation:
+
+| Responsibility | Nature |
+|---|---|
+| Deterministic software integrity validation | Checks that software and data structures are well formed. |
+| Execution tracing | Records what ran and under which conditions. |
+| Conversational clarification | Asks for missing case information during input collection. |
+
+Metrics, datasets, evaluation procedures, and statistical analysis are not defined here.
+
+## Traceability
+
+Each run produces an execution record. The record is the means by which a result is tied to the conditions that produced it.
+
+### Content of an Execution Record
+
+| Information | Purpose |
+|---|---|
+| Run identifier | Uniquely identifies the run. |
+| Dataset and case references | Identifies the synthetic cases used. |
+| Architecture variant | Identifies which configuration from [Experimental Configurations](#experimental-configurations) ran. |
+| Software version or Git commit | Identifies the code that ran. |
+| Model identifiers and revisions | Identify the exact models used. |
+| Agent-model assignments | Show which model served which agent. |
+| Requested and effective inference parameters | Show what was asked and what was applied. |
+| Skill identifiers and versions | Show which skills were active. |
+| Context configuration | Shows how context was distributed. |
+| Observable execution duration | Records time spent. |
+| Available token usage | Records consumption where the provider reports it. |
+| Execution failures | Records structured failures and their origin. |
+| References to generated artifacts | Link the run to its outputs. |
+
+### Rules
+
+- **Unavailable measurements are explicit.** If duration or token usage cannot be observed, the record says it is unavailable. It does not carry a fabricated or silently estimated value.
+- **No secrets.** Records contain no credentials, API keys, authentication tokens, or operational secrets.
+- **One-way emission.** Generation components write records. They do not read records back to alter behavior.
+
+The exact record schema is defined in a later work item and is not fixed here.
+
+## Research Artifacts
+
+Descriptive research profiles are research artifacts derived from observations. They are kept in `profiles/`, separate from operational configuration. They are not an input to model selection or to any experimental condition. See [configuration.md](configuration.md).
