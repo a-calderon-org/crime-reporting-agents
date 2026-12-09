@@ -192,7 +192,7 @@ The job runs on `ubuntu-24.04` with Python 3.11 and installs only PyYAML 6.0.4. 
 |---|---|
 | Repository integrity | Essential files exist, and there is no `config/profiles/` |
 | Git whitespace | The changes under review add no whitespace errors or conflict markers |
-| Python syntax | Every Python file under `src/` parses; at least one must exist |
+| Python compilation | Every Python file under `src/` compiles without being imported, executed, or written as bytecode; at least one must exist |
 | YAML configuration | YAML files under `config/` load safely, and `config/models.yaml` is well formed |
 
 `config/models.yaml` must contain a non-empty `models` list. Each record needs non-empty string values for `name`, `provider`, and `model_id`, a Boolean `enabled`, and a unique `name`. The check does not prescribe which models are listed.
