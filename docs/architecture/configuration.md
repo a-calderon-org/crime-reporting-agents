@@ -15,6 +15,8 @@ The two are physically separate directories at the repository root. Nothing in `
 
 **Implemented today:** `config/models.yaml`, an initial list of models. It is not the final experimental selection. It is read by `src/utils.py`, which is unchanged by this work.
 
+`config/experiments/` holds [preliminary experimental configurations](#preliminary-experimental-configurations), which nothing reads.
+
 **Planned:** the operational configuration is expected to define, in later work:
 
 | Area | Content |
@@ -33,6 +35,22 @@ Configuration contracts are scheduled for Phase 02. No loader beyond `src/utils.
 - **Explicit.** Every condition of a run is set by configuration. See [experimental-architecture.md](experimental-architecture.md#explicit-configurability).
 - **Free of secrets in records.** Credentials a provider needs are supplied through the environment or local, ignored configuration and never appear in execution records. The repository's ignore rules already exclude local overrides and credential files.
 - **Independent of profiles.** Configuration contracts do not depend on research profiles.
+
+### Preliminary Experimental Configurations
+
+Status: **Draft declarations**. Each file declares `schema_version: 1` and `configuration_status: draft`, and refers to models by their aliases in `config/models.yaml`.
+
+| File | Experiment | Purpose |
+|---|---|---|
+| `config/experiments/controlled_benchmark.yaml` | Controlled Benchmark | Compare models under shared inference conditions, with no model-specific overrides. |
+| `config/experiments/temperature_sensitivity.yaml` | Temperature Sensitivity | Observe the effect of explicit conditions at levels 0.0 (greedy), 0.3, 0.6, and 0.9. |
+| `config/experiments/model_optimized_benchmark.yaml` | Model-Optimized Benchmark | Compare models after individual parameter selection with equal search budgets, selecting on validation data and evaluating on separate test data. |
+
+All three declare that unsupported parameters fail and that silent adjustments are prohibited.
+
+A syntactically valid file is **not** an executable experimental condition. The numeric values are candidates pending a pilot study. Still unresolved: final model selection and revisions, output-token budgets, seed sets and repetition counts, temperature candidates, the optimization objective metric and trial budget, selected parameters, dataset identities and split definitions, and architecture variants.
+
+There is no loader, condition expansion, parameter merging, optimizer, or experiment script. The final configuration schema, condition resolution, override policy, completeness checks, and compatibility policy are defined by a later work item (CRA-33).
 
 ## `profiles/` — Research Profiles
 

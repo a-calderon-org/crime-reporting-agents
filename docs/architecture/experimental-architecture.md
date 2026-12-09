@@ -1,6 +1,6 @@
 # Experimental Architecture
 
-This document describes the architectural support required for benchmarking and controlled ablation studies, the boundary around independent evaluation, and the traceability of runs. All of it is **Planned**; no experiment infrastructure, dataset, metric, or evaluator exists today. See [overview.md](overview.md#status-terminology) for status terminology.
+This document describes the architectural support required for benchmarking and controlled ablation studies, the boundary around independent evaluation, and the traceability of runs. The experiment infrastructure is **Planned**: no runner, dataset, metric, or evaluator exists today. What exists are three [draft experiment declarations](#named-benchmark-experiments) and the [model abstraction contracts](contracts.md#model-abstraction-contracts). See [overview.md](overview.md#status-terminology) for status terminology.
 
 All experimental data is synthetic. Real police data, confidential institutional information, and personal information from actual criminal investigations are excluded.
 
@@ -31,6 +31,16 @@ Each configuration is an explicit set of conditions. The following are supported
 | Context distribution strategies | The way case context is divided and given to agents is varied. |
 
 These are independent factors. A researcher changes one while holding the others fixed, or varies several in a planned design.
+
+### Named Benchmark Experiments
+
+| Experiment | Inference conditions |
+|---|---|
+| Controlled Benchmark | One common set for all models. |
+| Temperature Sensitivity | Explicit conditions: a greedy decoding reference and sampling at temperatures 0.3, 0.6, and 0.9. |
+| Model-Optimized Benchmark | Parameters selected per model with equivalent budgets on validation data, frozen before evaluation on held-out test data. |
+
+Their declarations are drafts; see [configuration.md](configuration.md#preliminary-experimental-configurations).
 
 ### Computational Budget Comparisons
 
@@ -128,7 +138,9 @@ Each run produces an execution record. The record is the means by which a result
 - **No secrets.** Records contain no credentials, API keys, authentication tokens, or operational secrets.
 - **One-way emission.** Generation components write records. They do not read records back to alter behavior.
 
-The exact record schema is defined in a later work item and is not fixed here.
+The exact record schema is defined in a later work item and is not fixed here. Records will also need the identity and version of the experimental configuration.
+
+The [model abstraction contracts](contracts.md#model-abstraction-contracts) already represent, per inference, the requested and effective model identity and parameters, unsupported, adjusted, and unconfirmed conditions, the original output, outcome and finish reason, and token and duration measurements with their provenance and scope. Nothing stores them yet.
 
 ## Research Artifacts
 
