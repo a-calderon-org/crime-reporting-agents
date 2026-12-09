@@ -84,6 +84,8 @@ The repository contains only a minimal foundation for the architectural design t
 | `profiles/` | Research artifacts: empty placeholder for future experimental model profiles |
 | `requirements.txt` | Dependencies for the two modules above |
 | `requirements-dev.txt` | Development and testing tools for future phases |
+| `.github/workflows/ci.yml` | Continuous integration: static validation only |
+| `.github/pull_request_template.md` | Standard Pull Request description |
 
 The `config/` directory holds only the configuration needed to configure and execute the system. No profile schema or profile processing exists yet.
 
@@ -98,6 +100,10 @@ Limitations of the current state:
 
 ```text
 crime-reporting-agents/
+├── .github/
+│   ├── workflows/
+│   │   └── ci.yml
+│   └── pull_request_template.md
 ├── .gitignore
 ├── LICENSE
 ├── README.md
@@ -125,6 +131,84 @@ This requirement does not restrict:
 - Existing source code explicitly designated for preservation without modification.
 
 `src/model_runner.py` currently contains non-English messages and output markers. Their translation and refactoring are deferred to a later implementation phase.
+
+## Development Workflow
+
+The project follows a lightweight **GitHub Flow**. The `main` branch represents the reviewed and integrated project state. All development happens on short-lived branches tied to actual Jira work items; there are no long-lived `develop` or `release` branches.
+
+These are team conventions. Documenting them here does not mean that GitHub enforces them.
+
+### Branch Naming
+
+```text
+<type>/<jira-issue-key>-<short-description>
+```
+
+Keep the Jira issue key in uppercase and write the description in lowercase, hyphen-separated English, for example `ci/CRA-25-add-github-actions`.
+
+| Prefix | Purpose |
+|---|---|
+| `feat/` | New functionality |
+| `fix/` | Bug fixes |
+| `refactor/` | Code restructuring |
+| `chore/` | Maintenance |
+| `docs/` | Documentation |
+| `test/` | Testing |
+| `ci/` | Continuous integration |
+| `perf/` | Performance improvements |
+| `experiment/` | Experimental configurations |
+
+### Commit Messages
+
+Use [Conventional Commits](https://www.conventionalcommits.org/) with a Jira reference:
+
+```text
+<type>(<scope>): <description> [CRA-N]
+```
+
+For example: `ci(github): establish continuous integration workflow [CRA-25]`.
+
+### Pull Requests and Review
+
+- Title Pull Requests as `[CRA-N] Short English description`.
+- Complete the [Pull Request template](.github/pull_request_template.md): Jira identifiers, scope, implementation details, acceptance criteria, verification evidence, and known limitations.
+- Keep each Pull Request to one coherent unit of work.
+- A human must review and approve the change before it is integrated into `main`.
+- **Squash and merge** is the recommended merge strategy. Give the squash commit a Conventional Commit message with its Jira reference.
+
+The [Development Language Policy](#development-language-policy) applies to branch names, commits, Pull Requests, and all other development artifacts.
+
+### Continuous Integration
+
+The [Continuous Integration](.github/workflows/ci.yml) workflow runs a single job, **Static Validation**, with read-only repository access and no secrets. It is triggered by:
+
+- Pull Requests targeting `main` (opened, synchronized, or reopened).
+- Pushes to `main`.
+- Manual dispatch, available once the workflow exists on the default branch.
+
+The job runs on `ubuntu-24.04` with Python 3.11 and installs only PyYAML 6.0.4. Python 3.11 is a provisional static-validation baseline, not the runtime requirement of the project.
+
+| Check | What it verifies |
+|---|---|
+| Repository integrity | Essential files exist, and there is no `config/profiles/` |
+| Git whitespace | The changes under review add no whitespace errors or conflict markers |
+| Python compilation | Every Python file under `src/` compiles without being imported, executed, or written as bytecode; at least one must exist |
+| YAML configuration | YAML files under `config/` load safely, and `config/models.yaml` is well formed |
+
+`config/models.yaml` must contain a non-empty `models` list. Each record needs non-empty string values for `name`, `provider`, and `model_id`, a Boolean `enabled`, and a unique `name`. The check does not prescribe which models are listed.
+
+A newer run for the same Pull Request cancels the previous one. Runs for pushes to `main` and manual runs are never cancelled by later runs.
+
+Current limitations:
+
+- There are no unit or integration tests, coverage, linting, or type checks.
+- Runtime requirements are not installed and no model is loaded. A passing run does not show that the modules import or run, or that the configured models exist or are compatible.
+- The whitespace check covers only the compared range. A manual run compares the checked-out commit with its first parent.
+- The profile separation check covers only the `config/profiles/` location. Experimental profiles stored elsewhere under `config/` are left to review.
+
+### Software Validation and Experimental Evaluation
+
+Continuous integration checks software integrity only. It performs no report-quality evaluation, benchmarking, ablation studies, training, or inference. Experimental evaluation of generated reports, including their human review, is conducted independently and is separate from Pull Request review.
 
 ## License
 

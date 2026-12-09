@@ -1,0 +1,280 @@
+# Static validation of software integrity only. This workflow does not install the
+# runtime requirements, import project modules, download or run models, or
+# evaluate generated reports.
+name: Continuous Integration
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+  push:
+    branches:
+      - main
+  # Manual runs become available once this file exists on the default branch.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only Pull Request runs are superseded, each within its own Pull Request. Push
+# and manual runs get a group of their own, so they are never cancelled or
+# replaced while pending.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  static-validation:
+    name: Static Validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        # actions/checkout v7.0.1
+        # https://github.com/actions/checkout/releases/tag/v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history is required by the whitespace comparison.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate repository integrity
+        run: |
+          set -euo pipefail
+          failed=0
+
+          for path in README.md LICENSE .gitignore requirements.txt requirements-dev.txt config/models.yaml; do
+            if [[ ! -f "$path" ]]; then
+              echo "ERROR: required file is missing: $path"
+              failed=1
+            fi
+          done
+
+          # Experimental model profiles are research artifacts, not configuration.
+          if [[ -d config ]]; then
+            misplaced="$(find config -mindepth 1 -maxdepth 1 -iname profiles -print)"
+            if [[ -n "$misplaced" ]]; then
+              echo "ERROR: experimental profiles belong in profiles/, not in config/profiles/:"
+              printf '%s\n' "$misplaced" | sed 's/^/  - /'
+              failed=1
+            fi
+          fi
+
+          if (( failed )); then
+            exit 1
+          fi
+          echo "Repository integrity checks passed."
+
+      - name: Check Git whitespace
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+
+          fail() {
+            echo "ERROR: $1"
+            exit 1
+          }
+
+          require_commit() {
+            git cat-file -e "${1}^{commit}" 2>/dev/null ||
+              fail "$2 commit '${1}' is not available, so the whitespace comparison cannot run."
+          }
+
+          [[ "$(git rev-parse --is-shallow-repository)" == "false" ]] ||
+            fail "the checkout is shallow, but full history is required."
+
+          empty_tree="$(git hash-object -t tree /dev/null)"
+
+          case "$EVENT_NAME" in
+            pull_request)
+              # Changes introduced by the Pull Request since it diverged from its base.
+              require_commit "$PR_BASE_SHA" "Pull Request base"
+              require_commit "$PR_HEAD_SHA" "Pull Request head"
+              head="$PR_HEAD_SHA"
+              base="$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")" ||
+                fail "the Pull Request base and head have no common ancestor."
+              ;;
+            push)
+              require_commit "$EVENT_SHA" "Pushed"
+              head="$EVENT_SHA"
+              if [[ "$PUSH_BEFORE_SHA" =~ ^0+$ ]]; then
+                echo "No previous commit reference: checking the complete snapshot."
+                base="$empty_tree"
+              else
+                require_commit "$PUSH_BEFORE_SHA" "Previous"
+                base="$PUSH_BEFORE_SHA"
+              fi
+              ;;
+            workflow_dispatch)
+              # The checked-out commit against its first parent.
+              require_commit "$EVENT_SHA" "Checked-out"
+              head="$EVENT_SHA"
+              if ! base="$(git rev-parse --verify --quiet "${head}^1")"; then
+                echo "Root commit: checking the complete snapshot."
+                base="$empty_tree"
+              fi
+              ;;
+            *)
+              fail "unsupported event '$EVENT_NAME'."
+              ;;
+          esac
+
+          echo "Checking whitespace between $base and $head"
+          git diff --check "$base" "$head" ||
+            fail "whitespace errors or conflict markers were found."
+          echo "Whitespace check passed."
+
+      - name: Set up Python
+        # actions/setup-python v7.1.0
+        # https://github.com/actions/setup-python/releases/tag/v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # Provisional static-validation baseline, not a runtime requirement.
+          python-version: "3.11"
+
+      - name: Validate Python compilation
+        run: |
+          python -I -B - <<'PYTHON'
+          import sys
+          from pathlib import Path
+
+          paths = sorted(path for path in Path("src").rglob("*.py") if path.is_file())
+          if not paths:
+              sys.exit("ERROR: no Python source files were found under src/")
+
+          failures = 0
+          for path in paths:
+              try:
+                  compile(path.read_bytes(), str(path), "exec")
+              except (OSError, SyntaxError, ValueError) as error:
+                  failures += 1
+                  print(f"ERROR: {str(path)!r}: {type(error).__name__}: {error}")
+              else:
+                  print(f"Compiled {str(path)!r}")
+
+          if failures:
+              sys.exit(f"ERROR: {failures} Python file(s) failed compilation validation")
+          PYTHON
+
+      - name: Install PyYAML
+        # PyYAML 6.0.4, CPython 3.11 x86_64 wheel, pinned by hash.
+        # https://pypi.org/project/PyYAML/6.0.4/
+        run: |
+          set -euo pipefail
+          echo "PyYAML==6.0.4 --hash=sha256:622aa875fa6533f25fedcffe23079357d65a690d462200afed5d8e9d0e01ebee" \
+            > "$RUNNER_TEMP/ci-requirements.txt"
+          python -I -m pip install --disable-pip-version-check --no-deps --only-binary=:all: \
+            --require-hashes --requirement "$RUNNER_TEMP/ci-requirements.txt"
+
+      - name: Validate YAML configuration
+        run: |
+          python -I -B - <<'PYTHON'
+          import sys
+          from pathlib import Path
+
+          import yaml
+
+          CONFIG_DIR = Path("config")
+          MODELS_FILE = CONFIG_DIR / "models.yaml"
+          STRING_FIELDS = ("name", "provider", "model_id")
+
+
+          class UniqueKeyLoader(yaml.SafeLoader):
+              """Safe loader that rejects duplicate constructed keys instead of keeping the last."""
+
+              def construct_document(self, node):
+                  # Read-only pass over the composed nodes, before SafeLoader flattens any merge key.
+                  # Each mapping is checked once, so shared anchors and recursive aliases are safe.
+                  visited, pending = set(), [node]
+                  while pending:
+                      current = pending.pop()
+                      if id(current) in visited or isinstance(current, yaml.ScalarNode):
+                          continue
+                      visited.add(id(current))
+                      if isinstance(current, yaml.SequenceNode):
+                          pending.extend(current.value)
+                          continue
+                      keys = set()
+                      for key_node, value_node in current.value:
+                          pending.append(value_node)
+                          if key_node.tag == "tag:yaml.org,2002:merge":
+                              continue  # Merge sources are visited as mappings of their own.
+                          line = key_node.start_mark.line + 1
+                          if not isinstance(key_node, yaml.ScalarNode):
+                              raise yaml.YAMLError(f"unhashable mapping key at line {line}")
+                          key = self.construct_object(key_node)
+                          if key in keys:
+                              raise yaml.YAMLError(f"duplicate key {key!r} in mapping at line {line}")
+                          keys.add(key)
+                  return super().construct_document(node)
+
+
+          def validate_models(documents):
+              if len(documents) != 1 or not isinstance(documents[0], dict):
+                  return ["the file must contain a single top-level mapping"]
+              models = documents[0].get("models")
+              if not isinstance(models, list) or not models:
+                  return ["'models' must be a non-empty list"]
+
+              problems = []
+              aliases = {}
+              for number, record in enumerate(models, start=1):
+                  label = f"model #{number}"
+                  if not isinstance(record, dict):
+                      problems.append(f"{label} must be a mapping")
+                      continue
+                  for field in (*STRING_FIELDS, "enabled"):
+                      if field not in record:
+                          problems.append(f"{label} is missing the required field '{field}'")
+                  for field in STRING_FIELDS:
+                      value = record.get(field)
+                      if field in record and not (isinstance(value, str) and value.strip()):
+                          problems.append(f"{label}: '{field}' must be a non-empty string")
+                  if "enabled" in record and not isinstance(record["enabled"], bool):
+                      problems.append(f"{label}: 'enabled' must be a Boolean")
+
+                  name = record.get("name")
+                  if isinstance(name, str) and name.strip():
+                      first = aliases.setdefault(name.strip(), number)
+                      if first != number:
+                          problems.append(
+                              f"{label} reuses the alias {name.strip()!r} of model #{first}"
+                          )
+              return problems
+
+
+          errors = []
+          documents = {}
+          for path in sorted(CONFIG_DIR.rglob("*")):
+              if path.suffix.lower() not in {".yaml", ".yml"}:
+                  continue
+              try:
+                  text = path.read_text(encoding="utf-8")
+                  documents[path] = list(yaml.load_all(text, Loader=UniqueKeyLoader))
+              except (OSError, ValueError, yaml.YAMLError) as error:
+                  errors.append(f"{str(path)!r}: invalid YAML: {' '.join(str(error).split())}")
+
+          if not MODELS_FILE.is_file():
+              errors.append(f"{MODELS_FILE} does not exist")
+          elif MODELS_FILE in documents:
+              errors.extend(f"{MODELS_FILE}: {problem}" for problem in validate_models(documents[MODELS_FILE]))
+
+          for error in errors:
+              print(f"ERROR: {error}")
+          if errors:
+              sys.exit(f"ERROR: configuration validation failed with {len(errors)} problem(s)")
+          print(f"Validated {len(documents)} YAML file(s) under {CONFIG_DIR}/")
+          PYTHON
