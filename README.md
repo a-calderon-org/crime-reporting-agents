@@ -4,7 +4,7 @@
 
 Crime Reporting Agents is an **experimental research prototype**. It studies the design, implementation, and evaluation of a modular, multimodal, model-agnostic, multi-agent AI architecture that generates police reports from information provided by police officers.
 
-The planned design uses specialized AI agents coordinated by a central orchestrator.
+The planned design uses specialized AI agents coordinated by a central orchestrator. See [Architecture](#architecture).
 
 > **Status:** the repository is undergoing architectural preparation. The multi-agent system described here is **not implemented yet**. See [Current Repository Status](#current-repository-status).
 
@@ -23,6 +23,24 @@ Benchmarking and controlled ablation studies will be used to investigate:
 - Execution reliability, computational performance, and resource consumption.
 
 Every experimental finding will be associated with the specific conditions under which it was obtained.
+
+## Architecture
+
+The approved target architecture is a **centralized, modular, model-agnostic multi-agent architecture**. A central orchestrator coordinates an Introduction Agent, a Development Agent, and a Conclusion Agent. Agents receive explicitly defined context and declarative skills, and reach AI models only through a common model boundary, so local and remote models are interchangeable. Report content is kept in a structured form that is independent of its export format. Components are designed to run within a single Python process through programmatic interfaces.
+
+Independent evaluation and human review consume generated artifacts and are not part of the generation workflow. The architecture also includes a monolithic single-generation baseline, so that the research hypotheses can be rejected as well as confirmed.
+
+This describes the **target design**. It is documented, not implemented. The official architectural documentation is in [`docs/architecture/`](docs/architecture/overview.md):
+
+| Document | Content |
+|---|---|
+| [Overview](docs/architecture/overview.md) | Overall architecture and current implementation status |
+| [Components](docs/architecture/components.md) | Components, responsibilities, and dependency boundaries |
+| [Contracts](docs/architecture/contracts.md) | Conceptual contracts and interface responsibilities |
+| [Data flow](docs/architecture/data-flow.md) | Information flows and conversational boundaries |
+| [Orchestration](docs/architecture/orchestration.md) | Central coordination and interchangeable strategies |
+| [Experimental architecture](docs/architecture/experimental-architecture.md) | Benchmarking, ablation, evaluation boundary, and traceability |
+| [Configuration](docs/architecture/configuration.md) | Operational configuration and research profile separation |
 
 ## Planned System Capabilities
 
@@ -74,10 +92,11 @@ None of the capabilities in this section is currently available.
 
 ## Current Repository Status
 
-The repository contains only a minimal foundation for the architectural design that follows.
+The repository contains a minimal code foundation and the [architectural documentation](docs/architecture/overview.md) for the design that follows. The documentation describes the target architecture; none of its components is implemented.
 
 | Component | Content |
 |---|---|
+| `docs/architecture/` | Architectural documentation of the target design (documentation only, no code) |
 | `src/model_runner.py` | Local text generation with Hugging Face causal language models |
 | `src/utils.py` | Loading of the model configuration file |
 | `config/models.yaml` | Operational configuration: initial model list; not the final experimental selection |
@@ -109,6 +128,15 @@ crime-reporting-agents/
 ├── README.md
 ├── config/
 │   └── models.yaml
+├── docs/
+│   └── architecture/
+│       ├── overview.md
+│       ├── components.md
+│       ├── contracts.md
+│       ├── data-flow.md
+│       ├── orchestration.md
+│       ├── experimental-architecture.md
+│       └── configuration.md
 ├── profiles/
 │   └── .gitkeep
 ├── requirements.txt

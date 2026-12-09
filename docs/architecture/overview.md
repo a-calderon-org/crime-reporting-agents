@@ -1,0 +1,136 @@
+# Architecture Overview
+
+This document gives the overall architecture of Crime Reporting Agents and states what exists today. The other documents in this directory describe the parts in detail:
+
+| Document | Content |
+|---|---|
+| [components.md](components.md) | Components, responsibilities, and dependency boundaries |
+| [contracts.md](contracts.md) | Conceptual contracts and interface responsibilities |
+| [data-flow.md](data-flow.md) | Information flows and conversational boundaries |
+| [orchestration.md](orchestration.md) | Central coordination and interchangeable strategies |
+| [experimental-architecture.md](experimental-architecture.md) | Benchmarking, ablation, evaluation boundary, and traceability |
+| [configuration.md](configuration.md) | Operational configuration and research profile separation |
+
+## Purpose
+
+The project is an experimental research prototype. Its primary objective is to **benchmark AI models and run controlled architectural ablation experiments**. Police report generation is the application domain through which those experiments are conducted.
+
+The architecture therefore has to make the following possible:
+
+- Comparing models under identical conditions.
+- Varying one architectural factor at a time: model, agent decomposition, skills, orchestration strategy, context distribution, and computational budget.
+- Recording the exact conditions behind every result.
+- Confirming or rejecting the research hypotheses. Multi-agent generation is not assumed to outperform monolithic generation, and a monolithic baseline is part of the design.
+
+All experimental data is synthetic. Real police data is excluded.
+
+## Status Terminology
+
+Every document in this directory labels components with one of three statuses.
+
+| Status | Meaning |
+|---|---|
+| **Implemented** | Exists in the repository today. |
+| **Planned: Phase 02** | A contract (interface and data shape) is to be defined and tested in Phase 02. No concrete runtime behavior accompanies it. |
+| **Planned: later phases** | A concrete implementation to be built after the contracts exist. |
+
+A component labelled as planned is not operational. Nothing described in this directory other than the items in [Current Implementation Status](#current-implementation-status) can be executed today.
+
+## Approved Architecture
+
+The system is a **centralized, modular, model-agnostic multi-agent architecture**. A central orchestrator coordinates three specialized agents (Introduction, Development, Conclusion). The agents obtain their instructions from declarative skills and reach AI models only through a common model boundary. Report content is kept in a structured form that is independent of its export format.
+
+The components operate within a **single Python process** and call one another through programmatic interfaces. Logical modularity does not imply distributed deployment. The architecture contains no microservices, REST APIs, frontend applications, messaging infrastructure, or production deployment mechanisms.
+
+### Logical Components
+
+| # | Component | Role | Status |
+|---|---|---|---|
+| 1 | Multimodal input layer | Turns text, audio, forms, and documents into input artifacts | Planned: Phase 02 (contracts), later phases (processing) |
+| 2 | Conversation state and case context | Holds the consolidated case information and the state of the interaction | Planned: Phase 02 (contracts), later phases (behavior) |
+| 3 | Central orchestrator | Coordinates agent execution for one report | Planned: Phase 02 (contracts), later phases (strategies) |
+| 4 | Introduction Agent | Produces the introductory section | Planned: Phase 02 (contract), later phases (agent) |
+| 5 | Development Agent | Produces the main narrative section | Planned: Phase 02 (contract), later phases (agent) |
+| 6 | Conclusion Agent | Produces the closing section | Planned: Phase 02 (contract), later phases (agent) |
+| 7 | Skills registry and declarative skills | Supplies versioned `SKILL.md` instructions to agents | Planned: Phase 02 (contracts), later phases (registry and skills) |
+| 8 | Model gateway and provider abstraction | Single inference boundary used by agents | Planned: Phase 02 (contracts), later phases (gateway) |
+| 9 | Local and remote model adapters | Isolate provider-specific details | Planned: later phases. `src/model_runner.py` is a technical reference only |
+| 10 | Report assembly and export | Combines sections into a report and serializes it as JSON, PDF, or DOCX | Planned: Phase 02 (structure contracts), later phases (assembly and export) |
+| 11 | Experimental execution infrastructure | Runs configured experiments and benchmarks | Planned: Phase 02 (configuration contracts), later phases (runner) |
+| 12 | Independent evaluation and human review | Assesses generated artifacts outside the generation workflow | Planned: later phases |
+| 13 | Execution trace and research artifacts | Records the conditions and outputs of every run | Planned: Phase 02 (contracts), later phases (collection) |
+
+### Architecture Diagram
+
+Solid arrows show the direction of use during generation. The evaluation side only reads artifacts that generation has already produced.
+
+```mermaid
+flowchart LR
+    subgraph Generation["Generation workflow"]
+        direction TB
+        IN["Multimodal input layer"]
+        CTX["Conversation state<br/>and case context"]
+        ORCH["Central orchestrator"]
+        AGENTS["Introduction, Development,<br/>and Conclusion agents"]
+        SKILLS["Skills registry<br/>and declarative skills"]
+        GW["Model gateway"]
+        ADAPT["Local and remote<br/>model adapters"]
+        ASM["Report assembly<br/>and export"]
+        IN --> CTX
+        CTX --> ORCH
+        ORCH --> AGENTS
+        AGENTS --> SKILLS
+        AGENTS --> GW
+        GW --> ADAPT
+        ORCH --> ASM
+    end
+
+    EXP["Experimental execution<br/>infrastructure"]
+    TRACE["Execution trace and<br/>research artifacts"]
+    EVAL["Independent evaluation<br/>and human review"]
+
+    EXP -->|"configures and starts"| ORCH
+    ORCH -.->|"emits records"| TRACE
+    AGENTS -.->|"emits records"| TRACE
+    GW -.->|"emits records"| TRACE
+    ASM -->|"generated reports"| TRACE
+    TRACE -->|"artifacts, read-only"| EVAL
+```
+
+The dotted arrows are one-way emissions: a component hands records to the trace contract and never reads them back.
+
+## Architectural Principles
+
+1. **Contracts first.** Components interact through explicit contracts. Concrete implementations depend on contracts; contracts depend on nothing concrete.
+2. **Model agnosticism.** Agents never depend on a provider SDK. Provider details are confined to model adapters.
+3. **Explicit inputs.** An agent receives explicitly defined context, an assigned model, and assigned skills. It holds no hidden state shared with other agents.
+4. **Faithful provenance.** Information in a case is attributed to its source. Reported statements are distinct from verified facts, and generated narrative never silently becomes source information.
+5. **Explicit unknowns.** Missing, contradictory, pending, and not-applicable information are represented as such and are never filled in by inference.
+6. **Controlled experiments.** Experimental conditions are set by explicit configuration. Nothing observed during or after a run alters them automatically.
+7. **Independent evaluation.** Generation does not depend on evaluation results, and evaluation is not part of the generation workflow.
+8. **Honest measurement.** Unavailable measurements, such as token usage a provider does not report, are recorded as unavailable and never estimated silently.
+9. **No secrets in records.** Execution records contain no credentials, API keys, tokens, or other operational secrets.
+10. **No unnecessary layers.** Abstractions exist where a boundary is required by the principles above. Agent specialization comes from responsibilities, context, instructions, and skills rather than from implementation hierarchies.
+
+## Current Implementation Status
+
+The repository contains a minimal foundation. It contains no part of the architecture above that can be run as a multi-agent system.
+
+| Item | Status | Notes |
+|---|---|---|
+| `src/model_runner.py` | Implemented | Local text generation with Hugging Face causal language models. A technical reference for future local inference; not a model adapter and not validated against the pinned dependencies. |
+| `src/utils.py` | Implemented | Loads `config/models.yaml`. |
+| `config/models.yaml` | Implemented | Initial operational model list; not the final experimental selection. |
+| `profiles/` | Implemented (empty) | Placeholder for future research profiles. No schema exists. |
+| `.github/workflows/ci.yml` | Implemented | Static validation only. |
+| Architectural documentation | Implemented (this directory) | Describes the target architecture. It is documentation, not code. |
+| Everything in the component table above | Not implemented | See the statuses in the table. |
+
+## Architectural Constraints
+
+- Single Python process; programmatic interfaces only.
+- No HTTP servers, web frameworks, frontend applications, authentication infrastructure, messaging infrastructure, or production deployment.
+- No model training, fine-tuning, adaptive model selection, or feedback-driven optimization.
+- No automated report-quality evaluation, adjudication, or correction loops inside the generation workflow.
+- Experimental data is synthetic only.
+- Development artifacts are written in English. The language of user-provided information and of generated reports is configurable.

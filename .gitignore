@@ -127,3 +127,9 @@ checkpoint-[0-9]*/
 /logs/
 /generated_reports/
 *.log
+
+# =============================================================================
+# Local project records
+# =============================================================================
+# Local architectural decision records
+/docs/decisions/
