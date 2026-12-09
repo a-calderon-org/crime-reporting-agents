@@ -195,26 +195,31 @@ jobs:
           class UniqueKeyLoader(yaml.SafeLoader):
               """Safe loader that rejects duplicate constructed keys instead of keeping the last."""
 
-              def construct_mapping(self, node, deep=False):
-                  seen = set()
-                  for key_node, value_node in node.value:
-                      if key_node.tag == "tag:yaml.org,2002:merge":
-                          # Merged keys may be overridden by explicit keys; check merged mappings themselves.
-                          merged = value_node.value if isinstance(value_node, yaml.SequenceNode) else [value_node]
-                          for item in merged:
-                              if isinstance(item, yaml.MappingNode):
-                                  self.construct_mapping(item, deep=True)
+              def construct_document(self, node):
+                  # Read-only pass over the composed nodes, before SafeLoader flattens any merge key.
+                  # Each mapping is checked once, so shared anchors and recursive aliases are safe.
+                  visited, pending = set(), [node]
+                  while pending:
+                      current = pending.pop()
+                      if id(current) in visited or isinstance(current, yaml.ScalarNode):
                           continue
-                      key = self.construct_object(key_node, deep=True)
-                      line = key_node.start_mark.line + 1
-                      try:
-                          duplicate = key in seen
-                          seen.add(key)
-                      except TypeError:
-                          raise yaml.YAMLError(f"unhashable mapping key at line {line}") from None
-                      if duplicate:
-                          raise yaml.YAMLError(f"duplicate key {key!r} in mapping at line {line}")
-                  return super().construct_mapping(node, deep=deep)
+                      visited.add(id(current))
+                      if isinstance(current, yaml.SequenceNode):
+                          pending.extend(current.value)
+                          continue
+                      keys = set()
+                      for key_node, value_node in current.value:
+                          pending.append(value_node)
+                          if key_node.tag == "tag:yaml.org,2002:merge":
+                              continue  # Merge sources are visited as mappings of their own.
+                          line = key_node.start_mark.line + 1
+                          if not isinstance(key_node, yaml.ScalarNode):
+                              raise yaml.YAMLError(f"unhashable mapping key at line {line}")
+                          key = self.construct_object(key_node)
+                          if key in keys:
+                              raise yaml.YAMLError(f"duplicate key {key!r} in mapping at line {line}")
+                          keys.add(key)
+                  return super().construct_document(node)
 
 
           def validate_models(documents):
