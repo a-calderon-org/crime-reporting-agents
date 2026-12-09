@@ -92,27 +92,30 @@ None of the capabilities in this section is currently available.
 
 ## Current Repository Status
 
-The repository contains a minimal code foundation and the [architectural documentation](docs/architecture/overview.md) for the design that follows. The documentation describes the target architecture; none of its components is implemented.
+The repository contains a minimal code foundation, the [domain contracts](docs/architecture/contracts.md#domain-contracts) with their tests, and the [architectural documentation](docs/architecture/overview.md) for the design that follows. The documentation describes the target architecture; none of its components is implemented. The domain contracts are immutable data representations with structural validation and no workflow behavior.
 
 | Component | Content |
 |---|---|
 | `docs/architecture/` | Architectural documentation of the target design (documentation only, no code) |
+| `src/domain/` | Domain contracts: input artifacts, case facts with provenance, case context, clarification requests, conversation state, report sections and documents |
+| `tests/domain/` | Pytest contract tests for the domain contracts, using synthetic data only |
 | `src/model_runner.py` | Local text generation with Hugging Face causal language models |
 | `src/utils.py` | Loading of the model configuration file |
 | `config/models.yaml` | Operational configuration: initial model list; not the final experimental selection |
 | `profiles/` | Research artifacts: empty placeholder for future experimental model profiles |
 | `requirements.txt` | Dependencies for the two modules above |
-| `requirements-dev.txt` | Development and testing tools for future phases |
+| `requirements-dev.txt` | Development and testing tools; Pytest runs the domain contract tests |
 | `.github/workflows/ci.yml` | Continuous integration: static validation only |
 | `.github/pull_request_template.md` | Standard Pull Request description |
 
 The `config/` directory holds only the configuration needed to configure and execute the system. No profile schema or profile processing exists yet.
 
-The two Python modules **do not constitute a multi-agent system**. They are a technical reference for future local inference and model configuration management.
+`src/model_runner.py` and `src/utils.py` **do not constitute a multi-agent system**. They are a technical reference for future local inference and model configuration management. The domain contracts define data only: they contain no agent, orchestration, model adapter, conversational processing, audio or document extraction, persistence, or report export.
 
 Limitations of the current state:
 
-- No execution workflow, command-line interface, or test suite is provided.
+- No execution workflow or command-line interface is provided.
+- The only tests are the domain contract tests. They run locally and are not part of continuous integration. `src/model_runner.py` and `src/utils.py` have no tests.
 - Model loading and inference have not been validated, and compatibility between the pinned dependencies and the configured models has not been verified.
 
 ## Current Repository Structure
@@ -141,9 +144,29 @@ crime-reporting-agents/
 │   └── .gitkeep
 ├── requirements.txt
 ├── requirements-dev.txt
-└── src/
-    ├── model_runner.py
-    └── utils.py
+├── src/
+│   ├── domain/
+│   │   ├── __init__.py
+│   │   ├── _validation.py
+│   │   ├── artifacts.py
+│   │   ├── case.py
+│   │   ├── clarification.py
+│   │   ├── conversation.py
+│   │   ├── enums.py
+│   │   ├── facts.py
+│   │   ├── report.py
+│   │   └── values.py
+│   ├── model_runner.py
+│   └── utils.py
+└── tests/
+    └── domain/
+        ├── test_artifacts.py
+        ├── test_case.py
+        ├── test_clarification.py
+        ├── test_conversation.py
+        ├── test_facts.py
+        ├── test_report.py
+        └── test_values.py
 ```
 
 ## Development Language Policy
@@ -229,10 +252,18 @@ A newer run for the same Pull Request cancels the previous one. Runs for pushes 
 
 Current limitations:
 
-- There are no unit or integration tests, coverage, linting, or type checks.
+- The workflow runs no tests, coverage, linting, or type checks. The domain contract tests are run locally.
 - Runtime requirements are not installed and no model is loaded. A passing run does not show that the modules import or run, or that the configured models exist or are compatible.
 - The whitespace check covers only the compared range. A manual run compares the checked-out commit with its first parent.
 - The profile separation check covers only the `config/profiles/` location. Experimental profiles stored elsewhere under `config/` are left to review.
+
+### Running the Domain Tests
+
+The domain contract tests need only Python 3.11 or later and Pytest (`requirements-dev.txt`). They do not load models or install runtime requirements. From the repository root:
+
+```bash
+python -m pytest tests/domain
+```
 
 ### Software Validation and Experimental Evaluation
 

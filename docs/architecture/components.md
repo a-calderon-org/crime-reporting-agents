@@ -2,7 +2,7 @@
 
 This document defines the responsibility of each logical component and the dependency boundaries between them. For the overall picture and the status terminology, see [overview.md](overview.md). For the conceptual contracts exchanged between components, see [contracts.md](contracts.md).
 
-All components are **Planned**. Their status is given in [overview.md](overview.md#logical-components); none is operational today.
+No component is operational today. The data contracts that components exchange for inputs, case information, clarification, conversation state, and report structure are implemented (see [contracts.md](contracts.md#domain-contracts)); the components themselves are **Planned**. Their status is given in [overview.md](overview.md#logical-components).
 
 ## Component Responsibilities
 
