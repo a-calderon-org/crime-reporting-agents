@@ -2,7 +2,7 @@
 
 This document defines the responsibility of each logical component and the dependency boundaries between them. For the overall picture and the status terminology, see [overview.md](overview.md). For the conceptual contracts exchanged between components, see [contracts.md](contracts.md).
 
-No component is operational today. The data contracts that components exchange for inputs, case information, clarification, conversation state, and report structure are implemented (see [contracts.md](contracts.md#domain-contracts)); the components themselves are **Planned**. Their status is given in [overview.md](overview.md#logical-components).
+No component is operational today. The data contracts that components exchange for inputs, case information, clarification, conversation state, and report structure are implemented (see [contracts.md](contracts.md#domain-contracts)), as are the [model abstraction contracts](contracts.md#model-abstraction-contracts) of the inference boundary; the components themselves are **Planned**. Their status is given in [overview.md](overview.md#logical-components).
 
 ## Component Responsibilities
 
@@ -49,6 +49,7 @@ Each agent receives explicitly defined context, an assigned model reference, and
 - **Responsibility:** be the single inference boundary used by agents. It accepts provider-independent inference requests, routes them to the configured model adapter, and returns provider-independent responses.
 - **Carries:** model identification and revision references, declared capabilities and limitations, requested and effective inference parameters, observable token usage and latency, and structured execution failures.
 - **Boundary:** unsupported capabilities or parameters produce an explicit outcome and are never silently discarded. Single-model and multi-model configurations are both expressible.
+- **Current state:** the contracts and the `ModelProvider` protocol exist in `src/contracts/models/`. No gateway, routing, or provider selection exists.
 
 ### 9. Local and Remote Model Adapters
 

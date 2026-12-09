@@ -34,7 +34,7 @@ Every document in this directory labels components with one of three statuses.
 | **Planned: Phase 02** | A contract (interface and data shape) is to be defined and tested in Phase 02. No concrete runtime behavior accompanies it. |
 | **Planned: later phases** | A concrete implementation to be built after the contracts exist. |
 
-A component labelled as planned is not operational. Nothing described in this directory other than the items in [Current Implementation Status](#current-implementation-status) can be executed today. The domain contracts are data representations: they can be constructed and validated but perform no workflow.
+A component labelled as planned is not operational. Nothing described in this directory other than the items in [Current Implementation Status](#current-implementation-status) can be executed today. The domain and model abstraction contracts are data representations and interfaces: they can be constructed and validated but perform no workflow or inference.
 
 ## Approved Architecture
 
@@ -53,10 +53,10 @@ The components operate within a **single Python process** and call one another t
 | 5 | Development Agent | Produces the main narrative section | Planned: Phase 02 (contract), later phases (agent) |
 | 6 | Conclusion Agent | Produces the closing section | Planned: Phase 02 (contract), later phases (agent) |
 | 7 | Skills registry and declarative skills | Supplies versioned `SKILL.md` instructions to agents | Planned: Phase 02 (contracts), later phases (registry and skills) |
-| 8 | Model gateway and provider abstraction | Single inference boundary used by agents | Planned: Phase 02 (contracts), later phases (gateway) |
+| 8 | Model gateway and provider abstraction | Single inference boundary used by agents | Model abstraction contracts implemented; later phases (gateway) |
 | 9 | Local and remote model adapters | Isolate provider-specific details | Planned: later phases. `src/model_runner.py` is a technical reference only |
 | 10 | Report assembly and export | Combines sections into a report and serializes it as JSON, PDF, or DOCX | Report structure contracts implemented; later phases (assembly and export) |
-| 11 | Experimental execution infrastructure | Runs configured experiments and benchmarks | Planned: Phase 02 (configuration contracts), later phases (runner) |
+| 11 | Experimental execution infrastructure | Runs configured experiments and benchmarks | Draft experiment declarations only; Planned: Phase 02 (configuration contracts), later phases (runner) |
 | 12 | Independent evaluation and human review | Assesses generated artifacts outside the generation workflow | Planned: later phases |
 | 13 | Execution trace and research artifacts | Records the conditions and outputs of every run | Planned: Phase 02 (contracts), later phases (collection) |
 
@@ -114,7 +114,7 @@ The dotted arrows are one-way emissions: a component hands records to the trace 
 
 ## Current Implementation Status
 
-The repository contains a minimal foundation and the domain contracts. It contains no part of the architecture above that can be run as a multi-agent system.
+The repository contains a minimal foundation, the domain contracts, and the model abstraction contracts. It contains no part of the architecture above that can be run as a multi-agent system.
 
 | Item | Status | Notes |
 |---|---|---|
@@ -124,6 +124,9 @@ The repository contains a minimal foundation and the domain contracts. It contai
 | `profiles/` | Implemented (empty) | Placeholder for future research profiles. No schema exists. |
 | `src/domain/` | Implemented | Immutable domain contracts for inputs, case information, clarification, conversation state, and report structure. Data and structural validation only; no behavior. See [contracts.md](contracts.md#domain-contracts). |
 | `tests/domain/` | Implemented | Contract tests for the domain entities, using synthetic data only. Run locally; not part of continuous integration. |
+| `src/contracts/models/` | Implemented | Immutable model abstraction contracts and the synchronous `ModelProvider` protocol. No provider or adapter implements them. See [contracts.md](contracts.md#model-abstraction-contracts). |
+| `tests/contracts/models/` | Implemented | Contract tests for the model abstraction, using synthetic data and test-only stand-ins. Run locally; not part of continuous integration. |
+| `config/experiments/` | Draft declarations | Three preliminary experiment configurations. Nothing loads or executes them. See [configuration.md](configuration.md#preliminary-experimental-configurations). |
 | `.github/workflows/ci.yml` | Implemented | Static validation only. |
 | Architectural documentation | Implemented (this directory) | Describes the target architecture. It is documentation, not code. |
 | Everything else in the component table above | Not implemented | See the statuses in the table. |

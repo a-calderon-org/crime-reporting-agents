@@ -1,0 +1,62 @@
+# Draft research declaration. Not executable: no loader reads this file.
+# temperature_level is the conceptual level of a condition;
+# inference_parameters are the actual generation settings. "greedy" is a
+# decoding-strategy reference, not a claim that providers treat zero alike.
+# max_output_tokens: null is unresolved. Other null values are "not specified".
+schema_version: 1
+
+experiment:
+  id: temperature_sensitivity
+  name: Temperature Sensitivity
+  configuration_status: draft
+
+models:
+  - gemma_2b
+  - llama_3_2
+  - mistral
+
+base_parameters:
+  repetition_penalty: 1.0
+  max_output_tokens: null
+
+conditions:
+  - id: greedy
+    temperature_level: 0.0
+    inference_parameters:
+      do_sample: false
+      temperature: null
+      top_p: null
+      top_k: null
+
+  - id: low_temperature
+    temperature_level: 0.3
+    inference_parameters:
+      do_sample: true
+      temperature: 0.3
+      top_p: 1.0
+      top_k: null
+
+  - id: moderate_temperature
+    temperature_level: 0.6
+    inference_parameters:
+      do_sample: true
+      temperature: 0.6
+      top_p: 1.0
+      top_k: null
+
+  - id: high_temperature
+    temperature_level: 0.9
+    inference_parameters:
+      do_sample: true
+      temperature: 0.9
+      top_p: 1.0
+      top_k: null
+
+execution:
+  seeds: [42, 123, 456]
+  repetitions_per_seed: 1
+
+compatibility:
+  unsupported_parameters: fail
+  silent_adjustments: false
+  model_overrides: false

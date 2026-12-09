@@ -1,0 +1,33 @@
+# Draft research declaration. Not executable: no loader reads this file.
+# Shared candidate inference conditions for every model.
+# max_output_tokens: null is unresolved and must be set before execution.
+# top_k: null means "not specified", not "disabled". Omitted or null parameters
+# are not guaranteed neutral; effective defaults must be identified first.
+schema_version: 1
+
+experiment:
+  id: controlled_benchmark
+  name: Controlled Benchmark
+  configuration_status: draft
+
+models:
+  - gemma_2b
+  - llama_3_2
+  - mistral
+
+inference_parameters:
+  temperature: 0.3
+  do_sample: true
+  top_p: 1.0
+  top_k: null
+  repetition_penalty: 1.0
+  max_output_tokens: null
+
+execution:
+  seeds: [42, 123, 456]
+  repetitions_per_seed: 1
+
+compatibility:
+  unsupported_parameters: fail
+  silent_adjustments: false
+  model_overrides: false

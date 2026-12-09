@@ -1,0 +1,65 @@
+# Draft research declaration. Not executable: no loader or optimizer reads this
+# file. objective_metric, max_trials_per_model, max_output_tokens and every
+# selected_parameters entry are unresolved; top_k: null is "not specified".
+# Any parameter selection must be explicitly authorized and recorded by the
+# researcher, and never changes operational configuration automatically.
+schema_version: 1
+
+experiment:
+  id: model_optimized_benchmark
+  name: Model-Optimized Benchmark
+  configuration_status: draft
+
+models:
+  - gemma_2b
+  - llama_3_2
+  - mistral
+
+optimization:
+  method: grid_search
+  dataset_split: validation
+  objective_metric: null
+  equal_search_budget: true
+  max_trials_per_model: null
+
+  search_space:
+    temperature:
+      - 0.1
+      - 0.2
+      - 0.3
+      - 0.4
+      - 0.5
+      - 0.6
+      - 0.7
+      - 0.8
+      - 0.9
+
+base_parameters:
+  do_sample: true
+  top_p: 1.0
+  top_k: null
+  repetition_penalty: 1.0
+  max_output_tokens: null
+
+model_parameters:
+  gemma_2b:
+    selected_parameters: null
+
+  llama_3_2:
+    selected_parameters: null
+
+  mistral:
+    selected_parameters: null
+
+evaluation:
+  dataset_split: test
+  freeze_selected_parameters: true
+
+execution:
+  seeds: [42, 123, 456]
+  repetitions_per_seed: 1
+
+compatibility:
+  unsupported_parameters: fail
+  silent_adjustments: false
+  model_overrides: true

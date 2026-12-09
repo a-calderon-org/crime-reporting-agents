@@ -1,8 +1,8 @@
 # Conceptual Contracts
 
-This document describes the contracts through which components interact and the responsibilities each contract carries. The domain contracts are implemented in `src/domain/` and are described as built. Every other contract below is conceptual: no Python classes exist for it, and its names and fields are not final. Contracts are defined and tested in Phase 02; see [overview.md](overview.md#status-terminology) for status terminology.
+This document describes the contracts through which components interact and the responsibilities each contract carries. The domain contracts (`src/domain/`) and the model abstraction contracts (`src/contracts/models/`) are implemented and are described as built. Every other contract below is conceptual: no Python classes exist for it, and its names and fields are not final. Contracts are defined and tested in Phase 02; see [overview.md](overview.md#status-terminology) for status terminology.
 
-Domain contract names (for example `CaseFact`) are the names of the implemented classes. Identifiers of other contracts written in code font are **provisional contract names**: they fix vocabulary for the documentation and may change when those contracts are implemented.
+Domain and model contract names (for example `CaseFact` or `ModelRequest`) are the names of the implemented classes. Identifiers of other contracts written in code font are **provisional contract names**: they fix vocabulary for the documentation and may change when those contracts are implemented.
 
 ## Contract Principles
 
@@ -128,23 +128,114 @@ python -m pytest tests/domain
 
 ## Model Abstraction Contracts
 
-Status: **Planned: Phase 02**.
+Status: **Implemented** (Phase 02, work item CRA-29) in `src/contracts/models/`. Together they form the common inference boundary between model consumers and models. They are frozen dataclasses with string-valued enumerations and a `typing.Protocol`, and use only the Python standard library and the [structured values](#immutable-values) of the domain contracts. They import no provider SDK or legacy model module and run no inference. No provider, adapter, or gateway implements them yet.
 
-Together they form the common inference boundary between agents and models.
+Agents will depend on these contracts only. They never import a provider SDK.
 
-| Responsibility | Description |
+| Contract | Module | Fields |
+|---|---|---|
+| `ModelReference` | `identity.py` | `provider_id`, `model_id`, `revision` |
+| `ModelMessage` | `messages.py` | `role: MessageRole`, `content` |
+| `InferenceParameters` | `parameters.py` | `temperature`, `top_p`, `top_k`, `repetition_penalty`, `frequency_penalty`, `presence_penalty`, `max_output_tokens`, `seed`, `do_sample`, `stop_sequences`, `provider_options` |
+| `ParameterOutcome` | `parameters.py` | `name`, `status: ParameterStatus`, `requested_value`, `effective_value`, `detail`, `provider_specific` |
+| `ModelCapabilities` | `capabilities.py` | `input_modalities`, `output_modalities`, `message_roles`, `parameters`, `max_context_tokens`, `max_output_tokens`, `token_usage_reporting` |
+| `ModalitySupport`, `RoleSupport`, `ParameterSupport` | `capabilities.py` | One declaration and its `SupportStatus` |
+| `ModelRequest` | `requests.py` | `request_id`, `model`, `messages`, `parameters` |
+| `ModelResponse` | `responses.py` | `request_id`, `requested_model`, `outcome`, `requested_parameters`, `effective_model`, `content`, `finish_reason`, `effective_parameters`, `parameter_outcomes`, `usage`, `failure` |
+| `TokenMeasurement` | `usage.py` | `count`, `source`, `scope` |
+| `DurationMeasurement` | `usage.py` | `seconds`, `source`, `scope` |
+| `InferenceUsage` | `usage.py` | `input_tokens`, `output_tokens`, `total_tokens`, `duration` |
+| `InferenceFailure` | `failures.py` | `category`, `description`, `unsupported_parameter`, `unsupported_capability`, `provider_error_code` |
+| `ModelAssignment` | `assignments.py` | `consumer_id`, `model`, `parameters` |
+| `ModelProvider`, `CapabilityLookupError` | `provider.py` | Provider protocol and capability lookup failure |
+
+| Enumeration | Members |
 |---|---|
-| Inference request | A provider-independent description of what to generate: input, requested inference parameters, and the model reference. |
-| Inference response | A provider-independent result: generated output, effective parameters, token usage and latency where available, and outcome. |
-| Model identification | A model identifier and revision reference that is sufficient to name the exact model used. |
-| Capabilities and limitations | What a model supports and does not support, declared by its adapter. |
-| Requested versus effective parameters | Both are visible, so that any difference between what was asked and what was applied is observable. |
-| Unsupported handling | An unsupported capability or parameter yields an explicit outcome. It is never silently discarded. |
-| Usage and latency | Observable measurements. When unavailable, they are marked unavailable rather than estimated. |
-| Execution failure | A structured failure with its origin, not a raw provider exception. |
-| Model assignment | The mapping from agents to models; supports one model for all agents or different models per agent. |
+| `MessageRole` | `SYSTEM`, `USER`, `ASSISTANT` |
+| `Modality` | `TEXT`, `IMAGE`, `AUDIO`, `VIDEO`, `DOCUMENT` |
+| `SupportStatus` | `SUPPORTED`, `UNSUPPORTED`, `UNKNOWN` |
+| `ParameterStatus` | `APPLIED`, `ADJUSTED`, `UNSUPPORTED`, `UNCONFIRMED`, `NOT_APPLICABLE` |
+| `InferenceOutcome` | `SUCCESS`, `UNSUPPORTED`, `FAILED` |
+| `FinishReason` | `STOP`, `LENGTH`, `CONTENT_FILTER`, `UNKNOWN` |
+| `MeasurementSource` | `PROVIDER_REPORTED`, `LOCALLY_OBSERVED` |
+| `MeasurementScope` | `PROVIDER_EXECUTION`, `END_TO_END_REQUEST`, `UNKNOWN` |
+| `InferenceFailureCategory` | `UNSUPPORTED_CAPABILITY`, `UNSUPPORTED_PARAMETER`, `CONTEXT_LIMIT_EXCEEDED`, `MODEL_UNAVAILABLE`, `TIMEOUT`, `RESOURCE_EXHAUSTED`, `PROVIDER_ERROR`, `UNKNOWN` |
 
-Agents depend on these contracts only. They never import a provider SDK.
+Structural validation follows the [domain conventions](#structural-validation). Booleans are never accepted as numbers or token counts. No constructor generates identifiers, seeds, timestamps, or inference settings.
+
+### Provider Protocol
+
+`ModelProvider` is synchronous and structurally typed; local and remote providers need no common base class.
+
+```python
+class ModelProvider(Protocol):
+    def get_capabilities(self, model: ModelReference) -> ModelCapabilities: ...
+    def generate(self, request: ModelRequest) -> ModelResponse: ...
+```
+
+- `generate` returns execution failures and incompatible conditions as a `ModelResponse` carrying an `InferenceFailure`. No retry or fallback is implied.
+- `get_capabilities` leaves undeterminable capabilities undeclared, which reads as `UNKNOWN`. When the lookup itself cannot be carried out, it raises `CapabilityLookupError`, which carries an `InferenceFailure` and no provider exception object.
+
+### Identity and Messages
+
+`ModelReference` is used for both the requested and the effective model. Identifiers are open strings; nothing is resolved or inferred from them. An unknown revision is `None`, and a requested revision is not evidence of the effective one.
+
+Messages are textual, ordered, and preserved exactly. No chat template, tokenization, concatenation, truncation, or role conversion is applied. They are inference input, not the conversation history. Audio, document, and multimodal processing are not represented.
+
+### Requested and Effective Parameters
+
+All common parameters are optional. `None` means not specified in a request, and not known as an effective value; it never means disabled, zero, or neutral. `temperature=0` does not imply `do_sample=False`. Only universal structural ranges are checked.
+
+`provider_options` holds provider-specific extensions. Their names may not be common parameter names (ignoring case and `-` versus `_`), their values may not be `None`, and visibly credential-bearing entries are rejected. Provider-native synonyms of common parameters are not detected. The credential check is a structural heuristic, not a secret scanner.
+
+Each `ParameterOutcome` follows these rules:
+
+| Status | Requested value | Effective value |
+|---|---|---|
+| `APPLIED` | Optional (absent for a known provider default) | Required; equal to the requested value when both exist |
+| `ADJUSTED` | Required | Required; different |
+| `UNSUPPORTED` | Required | Absent |
+| `UNCONFIRMED` | Optional | Absent; never filled from the request |
+| `NOT_APPLICABLE` | Optional | Absent |
+
+A `ModelResponse` keeps `requested_parameters`, `effective_parameters`, and `parameter_outcomes` consistent: values must agree, every known effective value has an outcome, outcome names are unique, and, when the response succeeded or has content, every requested parameter has an outcome. No parameter is adjusted by these contracts. Whether an adjusted or unconfirmed condition is admissible in an experiment is not decided here.
+
+### Capabilities
+
+Declarations describe technical functionality, not quality. Anything undeclared is `UNKNOWN`, which differs from `UNSUPPORTED`. Seed support is the `seed` parameter declaration. Token limits are positive when known. Modalities other than text may be declared although requests are textual. No capability is discovered or interrogated.
+
+### Responses and Original Content
+
+- `content` is the generated text exactly as received. `None` (no output) differs from an empty string. No stripping, marker removal, translation, or report cleanup is applied.
+- The execution outcome and the finish reason are independent. `SUCCESS` may end with `LENGTH` or `CONTENT_FILTER`.
+- `SUCCESS` requires content and a finish reason, and permits neither a failure nor an unsupported parameter.
+- `UNSUPPORTED` requires an unsupported-parameter or unsupported-capability failure. `FAILED` requires a failure of any other category.
+- Partial content and measurements are kept for unsuccessful calls.
+- `SUCCESS` means the inference executed. It says nothing about the correctness, completeness, or quality of a report.
+
+### Usage Measurements
+
+Each token count and the duration carry their own source and scope, so provider execution time is not confused with end-to-end request time. An unavailable measurement is `None`; zero is an observed value. Totals are not required to equal the sum of parts. Nothing is timed, tokenized, estimated, or costed, and equal token counts do not imply equal computational work across models.
+
+### Failures
+
+`InferenceFailure` is limited to the inference boundary; general execution errors are a [separate contract](#execution-trace-and-error-contracts). It holds a sanitized description and optional non-sensitive provider error code, never exception objects or raw provider responses. Unsupported-parameter and unsupported-capability failures name what is unsupported. Only visibly embedded credentials are rejected; sanitizing remains the caller's duty.
+
+### Model Assignments
+
+A `ModelAssignment` binds an extensible consumer identifier (an agent, an LLM-based orchestrator, a monolithic baseline) to a model and its conditions. Assignments sharing a model express single-model arrangements; different models express multi-model ones. Resolving a set of assignments belongs to configuration, which is not implemented.
+
+### Interpretation Limits
+
+The contracts do not assume that equal temperatures give equal output distributions, that equal seeds reproduce results across models, that equal token budgets mean equal computation, or that equal parameter names have equal provider semantics.
+
+### Running the Model Contract Tests
+
+The tests are in `tests/contracts/models/` and use synthetic data and test-only stand-ins. From the repository root:
+
+```bash
+python -m pytest tests/contracts/models
+```
 
 ## Agent Contract
 
