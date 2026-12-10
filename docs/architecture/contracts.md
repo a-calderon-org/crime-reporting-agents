@@ -1,8 +1,8 @@
 # Conceptual Contracts
 
-This document describes the contracts through which components interact and the responsibilities each contract carries. The domain contracts (`src/domain/`) and the model abstraction contracts (`src/contracts/models/`) are implemented and are described as built. Every other contract below is conceptual: no Python classes exist for it, and its names and fields are not final. Contracts are defined and tested in Phase 02; see [overview.md](overview.md#status-terminology) for status terminology.
+This document describes the contracts through which components interact and the responsibilities each contract carries. The domain contracts (`src/domain/`), the model abstraction contracts (`src/contracts/models/`), and the agent and skill contracts (`src/contracts/agents/`, `src/contracts/skills/`) are implemented and are described as built. Every other contract below is conceptual: no Python classes exist for it, and its names and fields are not final. Contracts are defined and tested in Phase 02; see [overview.md](overview.md#status-terminology) for status terminology.
 
-Domain and model contract names (for example `CaseFact` or `ModelRequest`) are the names of the implemented classes. Identifiers of other contracts written in code font are **provisional contract names**: they fix vocabulary for the documentation and may change when those contracts are implemented.
+Domain, model, agent, and skill contract names (for example `CaseFact` or `AgentRequest`) are the names of the implemented classes. Identifiers of other contracts written in code font are **provisional contract names**: they fix vocabulary for the documentation and may change when those contracts are implemented.
 
 ## Contract Principles
 
@@ -237,27 +237,177 @@ The tests are in `tests/contracts/models/` and use synthetic data and test-only 
 python -m pytest tests/contracts/models
 ```
 
-## Agent Contract
+## Agent and Skill Contracts
 
-Status: **Planned: Phase 02**.
+Status: **Implemented** (Phase 02, work item CRA-30) in `src/contracts/agents/` and `src/contracts/skills/`. They are frozen dataclasses, string-valued enumerations, and `typing.Protocol` interfaces using only the Python standard library and the public contracts below. No agent, skill, registry, loader, or parser is implemented.
 
-A single execution contract is shared by the Introduction, Development, and Conclusion agents.
+```text
+agent contracts ──> skill contracts
+       │
+       ├──────────> model contracts ──> domain contracts
+       └──────────> domain contracts
+```
 
-- **Input:** explicitly defined context from the case context, the assigned model reference, the assigned skills, and run-level configuration relevant to the agent.
-- **Output:** a structured section result, or a structured failure.
-- **Guarantees:** the agent uses only the context and skills it was given; it records which skills and model it used.
+Skill contracts depend on no other contract package.
 
-The contract carries no agent-specific subclasses. Differences between agents come from responsibilities, context, instructions, and skills.
+Agent definitions and skill instructions are declarative Markdown documents. Python represents and validates them structurally, and a later runtime will interpret different definitions through a common implementation. Specialization comes from responsibilities, context, instructions, and skills; there are no agent subclasses with built-in narrative instructions.
 
-## Skill Contract
+### Declarative Definition Formats
 
-Status: **Planned: Phase 02**.
+The convention for future definitions is:
 
-- **Identity:** each skill has an identifier and a version.
-- **Declaration:** each skill states its responsibilities and the inputs it expects, in a `SKILL.md` file.
-- **Configuration:** assignment of skills to agents is configured independently of agent code.
-- **Traceability:** the identifier and version of every skill used in a run appear in the execution record.
-- **Restrictions:** a skill carries instructions only. It cannot execute arbitrary code, access credentials, select providers, or modify experimental conditions.
+```text
+agents/
+    introduction/
+        AGENT.md
+    development/
+        AGENT.md
+    conclusion/
+        AGENT.md
+
+skills/
+    skill_identifier/
+        SKILL.md
+```
+
+Neither directory exists yet. The examples below are illustrative and not operational. Parsing them and resolving the filesystem layout belong to later phases.
+
+`AGENT.md` declares identity, version, responsibilities, section type, and base instructions. It never carries model selection, temperature, other inference parameters, or skill assignments.
+
+```markdown
+---
+schema_version: 1
+agent_id: example_agent
+name: Example Agent
+version: "1.0.0"
+section_type: example_section
+
+responsibilities:
+  - Declared responsibility.
+---
+
+# Instructions
+
+Declarative agent instruction content.
+```
+
+The front matter corresponds to `AgentDescriptor`; the instruction body is supplied as `AgentRequest.instructions`.
+
+`SKILL.md` declares identity, version, description, responsibilities, input requirements, and reusable instructions. It never carries executable tools, credentials, provider selection, or overrides of experimental configuration.
+
+```markdown
+---
+schema_version: 1
+skill_id: example_skill
+name: Example Skill
+version: "1.0.0"
+description: Illustrative skill descriptor.
+
+responsibilities:
+  - Declared responsibility.
+
+inputs:
+  - name: example_input
+    kind: case_fact
+    description: Declared input.
+    required: true
+---
+
+# Instructions
+
+Declarative instruction content.
+```
+
+The front matter and the instruction body together correspond to `SkillDefinition`.
+
+### Skill Contracts
+
+| Contract | Module | Fields |
+|---|---|---|
+| `SkillReference` | `identity.py` | `skill_id`, `version` |
+| `SkillInputRequirement` | `inputs.py` | `name`, `kind: SkillInputKind`, `description`, `required` |
+| `SkillDefinition` | `definition.py` | `reference`, `name`, `description`, `responsibilities`, `inputs`, `instructions` |
+| `SkillRegistry`, `SkillLookupError` | `registry.py` | `resolve(reference) -> SkillDefinition` |
+
+- A skill carries instructions only. It cannot execute code, access credentials, select providers, or modify experimental conditions.
+- Assignment of skills to agents is independent of agent code. `AgentResult.used_skills` reports the identifier and version of each skill used; recording them in an execution record belongs to the trace contract.
+- A reference names one declared version. Versions are opaque strings; no "latest" version is resolved.
+- The input `name` means, by `kind`: for `CASE_FACT`, a case fact key; for `CONTEXT_FIELD`, one of `case_id`, `context_revision`, or `report_type`; for `PREVIOUS_SECTION`, the section type of an earlier section. These meanings are declarations; the contracts resolve no value and do not check availability.
+- A required skill input is not a mandatory report field. Missing or contradictory information is never invented.
+- Instructions are data, preserved exactly. Structural validation does not show that instruction content is safe.
+- A registry returns exactly the requested version or raises `SkillLookupError`, which carries the reference. It never substitutes another skill or version.
+- `SkillLookupError` represents a lookup failure before execution: an `AgentRequest` carries resolved definitions, so a skill that cannot be resolved never reaches an agent. Handling it will belong to orchestration, which is not implemented.
+
+### Agent Contracts
+
+| Contract | Module | Fields |
+|---|---|---|
+| `AgentDescriptor` | `descriptor.py` | `agent_id`, `name`, `version`, `responsibilities`, `section_type` |
+| `AgentContext` | `context.py` | `case_id`, `context_revision`, `report_type`, `facts`, `previous_sections` |
+| `AgentRequest` | `requests.py` | `request_id`, `run_id`, `agent`, `context`, `model_assignment`, `skills`, `language`, `instructions` |
+| `AgentResult` | `results.py` | `request_id`, `agent_id`, `agent_version`, `outcome`, `section`, `used_skills`, `inference_responses`, `failure` |
+| `AgentFailure` | `failures.py` | `category`, `description`, `skill`, `missing_input`, `inference_failure`, `inference_request_id` |
+| `validate_agent_result` | `consistency.py` | Request-to-result structural validation |
+| `Agent` | `agent.py` | `execute(request) -> AgentResult` |
+
+| Enumeration | Members |
+|---|---|
+| `SkillInputKind` | `CASE_FACT`, `CONTEXT_FIELD`, `PREVIOUS_SECTION` |
+| `AgentOutcome` | `SUCCESS`, `PARTIAL`, `FAILED` |
+| `AgentFailureCategory` | `INVALID_CONTEXT`, `SKILL_UNAVAILABLE`, `SKILL_INPUT_MISSING`, `MODEL_FAILURE`, `INVALID_OUTPUT`, `EXECUTION_FAILURE`, `UNKNOWN` |
+
+`Agent` is one synchronous, structurally typed interface for every agent definition. An implementation obtains model access through the [model boundary](#model-abstraction-contracts) when constructed, not through the request. It selects no provider, invokes no other agent, and makes no orchestration decision.
+
+### Context Assignment and Provenance
+
+`AgentContext` holds only the assigned facts and earlier sections. It reuses `CaseFact`, with its observations, information status, and provenance, and `ReportSection`. It contains no complete `CaseContext`, input artifact, audio, or document, and nothing is selected or retrieved by the contract.
+
+Earlier sections are generated narrative, not verified evidence, and are kept apart from facts. Their text can expose information beyond the assigned facts. Orchestration will have to account for this when controlling context distribution in experiments.
+
+### Model and Skill Assignment
+
+An `AgentRequest` carries a `ModelAssignment` whose `consumer_id` equals the agent identifier, and an ordered tuple of skill definitions with at most one version per skill. Base instructions are separate from skills. Nothing is selected, added, or changed by the contract.
+
+**Skill ablation:** `skills=()` disables skills. The same descriptor, instructions, context, model, and parameters can be given with zero, one, or several skills. There is no `enabled` flag and no default skill.
+
+### Results and Failures
+
+| Outcome | Successful inference response | Section with non-blank narrative | Agent failure |
+|---|---|---|---|
+| `SUCCESS` | Required | Required | Not allowed |
+| `PARTIAL` | Required | Required | Required, explaining what is incomplete |
+| `FAILED` | Not required | Not allowed | Required |
+
+- `SUCCESS` cannot list an unsuccessful inference, or one that ended with `LENGTH` or `CONTENT_FILTER`. A later successful inference does not remove that restriction.
+- `PARTIAL` and `FAILED` keep every available response, successful or not. `FAILED` may have none when execution fails before inference.
+- A finish reason of `UNKNOWN` is accepted in `SUCCESS` and stays `UNKNOWN`. It does not confirm normal completion, so experimental analysis must distinguish `STOP` from an unavailable finish reason.
+- A successful inference is necessary for a usable section. It does not show factual correctness or report quality.
+- Model responses are preserved as received; their metrics and effective parameters are not duplicated.
+- `SUCCESS` is structural. It does not establish factual accuracy, legal correctness, or report quality.
+
+`AgentFailure` names the skill for `SKILL_UNAVAILABLE` and `SKILL_INPUT_MISSING`, the input for `SKILL_INPUT_MISSING`, and carries the model contracts' `InferenceFailure` for `MODEL_FAILURE`. A capability lookup failure has no inference request identifier. No exception object or raw provider payload is kept, and no retry, recovery, or fallback is implied.
+
+### Request-to-Result Validation
+
+`validate_agent_result(request, result)` raises `ValueError` unless:
+
+- Request identifier, agent identifier, and agent version match.
+- A section has the agent's section type and cites only assigned facts.
+- Used skills are assigned versions in assignment order; `SUCCESS` reports all of them.
+- Every inference response records the assigned requested model and parameters, with booleans distinct from numbers.
+- A skill named by a failure (`SKILL_UNAVAILABLE` or `SKILL_INPUT_MISSING`) is an assigned skill with the exact assigned version. With no assigned skills, no skill failure is valid.
+- A missing input is a required input of that skill.
+- A model failure that names an inference matches a preserved, unsuccessful response.
+
+Differences between requested and effective conditions are not rejected. The check compares declared information only: it does not prove that a skill was applied, that every inference was reported, or that the narrative is faithful to its sources. It is not evaluation.
+
+### Running the Agent and Skill Contract Tests
+
+The tests use synthetic data and test-only implementations. From the repository root:
+
+```bash
+python -m pytest tests/contracts/agents tests/contracts/skills
+```
 
 ## Orchestration Contract
 
@@ -308,7 +458,7 @@ Status: **Implemented** for the structured representation (`ReportSection`, `Rep
 | Inference boundary | Model gateway and adapters | Agents |
 | Agent execution | Agents | Orchestrator |
 | Orchestration | Orchestration strategies | Experimental execution |
-| Skill resolution | Skills registry | Orchestrator, agents |
+| Skill resolution | Skills registry | Orchestrator; agents receive resolved definitions |
 | Case context | Conversation state and case context | Orchestrator |
 | Input artifact production | Multimodal input layer | Conversation state and case context |
 | Report assembly | Report assembly | Orchestrator |

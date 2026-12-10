@@ -1,6 +1,6 @@
 # Experimental Architecture
 
-This document describes the architectural support required for benchmarking and controlled ablation studies, the boundary around independent evaluation, and the traceability of runs. The experiment infrastructure is **Planned**: no runner, dataset, metric, or evaluator exists today. What exists are three [draft experiment declarations](#named-benchmark-experiments) and the [model abstraction contracts](contracts.md#model-abstraction-contracts). See [overview.md](overview.md#status-terminology) for status terminology.
+This document describes the architectural support required for benchmarking and controlled ablation studies, the boundary around independent evaluation, and the traceability of runs. The experiment infrastructure is **Planned**: no runner, dataset, metric, or evaluator exists today. What exists are three [draft experiment declarations](#named-benchmark-experiments) and the [model abstraction](contracts.md#model-abstraction-contracts) and [agent and skill](contracts.md#agent-and-skill-contracts) contracts. Skill ablation is expressible as an empty skill assignment; nothing executes it. See [overview.md](overview.md#status-terminology) for status terminology.
 
 All experimental data is synthetic. Real police data, confidential institutional information, and personal information from actual criminal investigations are excluded.
 
