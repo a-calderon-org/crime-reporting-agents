@@ -2,7 +2,7 @@
 
 This document defines the responsibility of each logical component and the dependency boundaries between them. For the overall picture and the status terminology, see [overview.md](overview.md). For the conceptual contracts exchanged between components, see [contracts.md](contracts.md).
 
-No component is operational today. The data contracts that components exchange for inputs, case information, clarification, conversation state, and report structure are implemented (see [contracts.md](contracts.md#domain-contracts)), as are the [model abstraction contracts](contracts.md#model-abstraction-contracts) of the inference boundary and the [agent and skill contracts](contracts.md#agent-and-skill-contracts); the components themselves are **Planned**. Their status is given in [overview.md](overview.md#logical-components).
+No component is operational today. The data contracts that components exchange for inputs, case information, clarification, conversation state, and report structure are implemented (see [contracts.md](contracts.md#domain-contracts)), as are the [model abstraction contracts](contracts.md#model-abstraction-contracts) of the inference boundary, the [agent and skill contracts](contracts.md#agent-and-skill-contracts), and the [input and conversation contracts](contracts.md#input-and-conversation-contracts); the components themselves are **Planned**. Their status is given in [overview.md](overview.md#logical-components).
 
 ## Component Responsibilities
 
@@ -12,6 +12,7 @@ No component is operational today. The data contracts that components exchange f
 - **Produces:** input artifacts and the candidate facts extracted from them.
 - **Does not:** generate report content, call report-generation agents, or decide what is missing from a case.
 - **Independence:** input processing is independent of the report-generation agents. Changing how an input is processed does not change any agent.
+- **Current state:** the [input contracts](contracts.md#input-contracts) and the `InputProcessor` protocol exist in `src/contracts/inputs/`. No processor, transcription, or extraction exists.
 
 ### 2. Conversation State and Case Context
 
@@ -19,6 +20,7 @@ No component is operational today. The data contracts that components exchange f
 - **Produces:** the `CaseContext` from which agents receive their context, and `ClarificationRequest` items.
 - **Does not:** write report narrative or choose models.
 - **Boundary:** clarification is bounded. When information cannot be supplied, it remains explicitly unresolved in the case context.
+- **Current state:** the [conversation contracts](contracts.md#conversation-contracts) and the `ConversationHandler` protocol exist in `src/contracts/conversation/`. No handler, consolidation, gap or conflict detection, question generation, or persistence exists.
 
 ### 3. Central Orchestrator
 
@@ -144,7 +146,7 @@ Notes on reading the graph:
 
 | From | To | Through |
 |---|---|---|
-| Input layer | Case context | Input artifacts and candidate facts |
+| Input layer | Case context | Input artifacts and candidate observations |
 | Case context | Orchestrator | Consolidated case context and open clarifications |
 | Orchestrator | Agents | Explicit context, model reference, assigned skills |
 | Agents | Model gateway | Provider-independent inference requests |

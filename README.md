@@ -92,7 +92,7 @@ None of the capabilities in this section is currently available.
 
 ## Current Repository Status
 
-The repository contains a minimal code foundation, the [domain](docs/architecture/contracts.md#domain-contracts), [model abstraction](docs/architecture/contracts.md#model-abstraction-contracts), and [agent and skill](docs/architecture/contracts.md#agent-and-skill-contracts), and [orchestration](docs/architecture/contracts.md#orchestration-contracts) contracts with their tests, [draft experiment configurations](docs/architecture/configuration.md#preliminary-experimental-configurations), and the [architectural documentation](docs/architecture/overview.md) for the design that follows. The documentation describes the target architecture; none of its components is implemented. The contracts are immutable data representations and interfaces with structural validation and no workflow or inference behavior.
+The repository contains a minimal code foundation, the [domain](docs/architecture/contracts.md#domain-contracts), [model abstraction](docs/architecture/contracts.md#model-abstraction-contracts), [agent and skill](docs/architecture/contracts.md#agent-and-skill-contracts), [orchestration](docs/architecture/contracts.md#orchestration-contracts), and [input and conversation](docs/architecture/contracts.md#input-and-conversation-contracts) contracts with their tests, [draft experiment configurations](docs/architecture/configuration.md#preliminary-experimental-configurations), and the [architectural documentation](docs/architecture/overview.md) for the design that follows. The documentation describes the target architecture; none of its components is implemented. The contracts are immutable data representations and interfaces with structural validation and no workflow or inference behavior.
 
 | Component | Content |
 |---|---|
@@ -106,6 +106,9 @@ The repository contains a minimal code foundation, the [domain](docs/architectur
 | `tests/contracts/agents/`, `tests/contracts/skills/` | Pytest contract tests for the agent and skill contracts, using synthetic data and test-only implementations |
 | `src/contracts/orchestration/` | Orchestration contracts: strategy identity, agent assignments, context and execution policies, plans, decisions, executions, failures, results, trace events, request-to-result validation, and the orchestrator and trace sink protocols |
 | `tests/contracts/orchestration/` | Pytest contract tests for the orchestration contracts, using synthetic data and test-only implementations |
+| `src/contracts/inputs/` | Input contracts: language policy, candidate observations, processing requests, results, failures, request-to-result validation, and the input processor protocol |
+| `src/contracts/conversation/` | Conversation contracts: messages, history, clarification budget and termination, snapshots, requests, results, failures, progression and request-to-result validation, and the conversation handler protocol |
+| `tests/contracts/inputs/`, `tests/contracts/conversation/` | Pytest contract tests for the input and conversation contracts, using synthetic data and test-only stand-ins |
 | `src/model_runner.py` | Local text generation with Hugging Face causal language models |
 | `src/utils.py` | Loading of the model configuration file |
 | `config/models.yaml` | Operational configuration: initial model list; not the final experimental selection |
@@ -118,7 +121,7 @@ The repository contains a minimal code foundation, the [domain](docs/architectur
 
 The `config/` directory holds only the configuration needed to configure and execute the system. No profile schema or profile processing exists yet.
 
-`src/model_runner.py` and `src/utils.py` **do not constitute a multi-agent system**. They are a technical reference for future local inference and model configuration management. The contracts define data and interfaces only: they contain no agent, orchestrator or orchestration strategy, model adapter, conversational processing, audio or document extraction, persistence, or report export.
+`src/model_runner.py` and `src/utils.py` **do not constitute a multi-agent system**. They are a technical reference for future local inference and model configuration management. The contracts define data and interfaces only: they contain no agent, orchestrator or orchestration strategy, model adapter, input processor, conversation handler, audio or document extraction, persistence, or report export.
 
 Limitations of the current state:
 
@@ -171,6 +174,30 @@ crime-reporting-agents/
 │   │   │   ├── descriptor.py
 │   │   │   ├── enums.py
 │   │   │   ├── failures.py
+│   │   │   ├── requests.py
+│   │   │   └── results.py
+│   │   ├── conversation/
+│   │   │   ├── __init__.py
+│   │   │   ├── _validation.py
+│   │   │   ├── clarification.py
+│   │   │   ├── consistency.py
+│   │   │   ├── enums.py
+│   │   │   ├── failures.py
+│   │   │   ├── handler.py
+│   │   │   ├── history.py
+│   │   │   ├── messages.py
+│   │   │   ├── requests.py
+│   │   │   ├── results.py
+│   │   │   └── snapshot.py
+│   │   ├── inputs/
+│   │   │   ├── __init__.py
+│   │   │   ├── _validation.py
+│   │   │   ├── consistency.py
+│   │   │   ├── enums.py
+│   │   │   ├── failures.py
+│   │   │   ├── languages.py
+│   │   │   ├── observations.py
+│   │   │   ├── processor.py
 │   │   │   ├── requests.py
 │   │   │   └── results.py
 │   │   ├── orchestration/
@@ -235,6 +262,16 @@ crime-reporting-agents/
     │   │   ├── test_agent_protocol.py
     │   │   ├── test_agent_request.py
     │   │   └── test_agent_results.py
+    │   ├── conversation/
+    │   │   ├── synthetic_conversation.py
+    │   │   ├── test_conversation_budget.py
+    │   │   ├── test_conversation_exchange.py
+    │   │   ├── test_conversation_progression.py
+    │   │   └── test_conversation_snapshot.py
+    │   ├── inputs/
+    │   │   ├── synthetic_inputs.py
+    │   │   ├── test_input_requests.py
+    │   │   └── test_input_results.py
     │   ├── orchestration/
     │   │   ├── synthetic_orchestration.py
     │   │   ├── test_orchestration_configuration.py
@@ -385,6 +422,14 @@ python -m pytest tests/contracts/orchestration
 ```
 
 The tests use test-only stand-ins that return prebuilt synthetic results. Their inference responses are synthetic fixtures, not model executions.
+
+### Running the Input and Conversation Contract Tests
+
+```bash
+python -m pytest tests/contracts/inputs tests/contracts/conversation
+```
+
+The tests process no input and run no conversation: their stand-ins return prebuilt synthetic results.
 
 ### Software Validation and Experimental Evaluation
 
