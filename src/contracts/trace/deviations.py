@@ -145,8 +145,20 @@ def _agents(record: ExecutionRecord, configuration: AuthorizedConfiguration):
             yield Deviation(_Code.REPEATED_AGENT_EXECUTION, key)
         executed.add(item.agent_id)
     policy = architecture.execution_policy
-    if policy is not None and len(record.agents) > policy.max_agent_executions:
+    if policy is None:
+        return
+    if len(record.agents) > policy.max_agent_executions:
         yield Deviation(_Code.AGENT_EXECUTION_LIMIT_EXCEEDED, record.identity.run_id)
+    first: dict[str, int] = {}
+    for index, item in enumerate(record.agents):
+        first.setdefault(item.agent_id, index)
+    if any(
+        order.before_agent_id in first
+        and order.after_agent_id in first
+        and first[order.after_agent_id] < first[order.before_agent_id]
+        for order in policy.ordering_constraints
+    ):
+        yield Deviation(_Code.EXECUTION_ORDER_DIFFERS, record.identity.run_id)
 
 
 def _sections(record: ExecutionRecord, configuration: AuthorizedConfiguration):

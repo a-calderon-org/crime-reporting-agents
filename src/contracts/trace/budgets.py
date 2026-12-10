@@ -13,6 +13,12 @@ from .enums import BudgetCompliance, ConsumerRole, MeasurementCoverage, TokenDim
 from .inference import InferenceEvidence
 from .measurements import ResourceEvidence
 
+# An absent or unknown measurement scope supports no conclusion about a budget.
+KNOWN_MEASUREMENT_SCOPES = (
+    MeasurementScope.PROVIDER_EXECUTION,
+    MeasurementScope.END_TO_END_REQUEST,
+)
+
 _TOKENS = {
     ResourceDimension.TOTAL_INPUT_TOKENS: TokenDimension.INPUT,
     ResourceDimension.TOTAL_OUTPUT_TOKENS: TokenDimension.OUTPUT,
@@ -30,8 +36,8 @@ class BudgetAssessment:
     excess that appears only in a sum needs a supplied total. Everything else is
     ``UNCONFIRMED``.
 
-    A token measurement of unknown measurement scope stays in the record but
-    supports no conclusion, however complete its call coverage: it can neither
+    A token measurement whose measurement scope is unknown or absent stays in the
+    record but supports no conclusion, however complete its call coverage: it can neither
     confirm compliance nor show exceedance, and it does not disturb what other
     evidence establishes. Both known scopes are eligible, since a budget declares
     none; this does not make them equivalent. Call counts have no measurement
@@ -97,7 +103,7 @@ def assess_budget(
                 t
                 for t in resources.token_totals
                 if t.dimension is _TOKENS[dimension]
-                and t.measurement_scope is not MeasurementScope.UNKNOWN
+                and t.measurement_scope in KNOWN_MEASUREMENT_SCOPES
             ]
             exact = [
                 t
@@ -124,7 +130,7 @@ def assess_budget(
                 for item in inferences
                 if in_accounting_scope(item, *scope)
                 and (measurement := getattr(item.usage, _TOKENS[dimension].value)) is not None
-                and measurement.scope is not MeasurementScope.UNKNOWN
+                and measurement.scope in KNOWN_MEASUREMENT_SCOPES
             ]
             lower_bound = max(bounds, default=None)
         if lower_bound is not None and lower_bound > limit:

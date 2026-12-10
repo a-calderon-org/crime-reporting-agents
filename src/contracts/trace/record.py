@@ -33,7 +33,12 @@ from ._validation import (
 )
 from .agents import AgentEvidence
 from .artifacts import ArtifactReference
-from .budgets import BudgetAssessment, assess_budget, in_accounting_scope
+from .budgets import (
+    KNOWN_MEASUREMENT_SCOPES,
+    BudgetAssessment,
+    assess_budget,
+    in_accounting_scope,
+)
 from .configuration import AuthorizedConfiguration
 from .context import ContextEvidence
 from .enums import ConsumerRole, ExecutionOutcome, MeasurementCoverage, TotalBasis
@@ -461,22 +466,25 @@ class ExecutionRecord:
             elif kind is OperationKind.ORCHESTRATION_DECISION and target not in decisions:
                 raise ValueError(f"{name} names the unknown decision {target!r}")
             if isinstance(error.component_failure, AgentFailure):
-                self._check_agent_failure(name, error)
+                agent = self.agent(target) if kind is OperationKind.AGENT_EXECUTION else None
+                self._check_agent_failure(name, error.component_failure, agent)
             elif isinstance(error.component_failure, OrchestrationFailure):
                 self._check_orchestration_failure(name, error, decisions)
 
-    def _check_agent_failure(self, name: str, error: ExecutionError) -> None:
-        failure = error.component_failure
+    def _check_agent_failure(
+        self, name: str, failure: AgentFailure, agent: AgentEvidence | None
+    ) -> None:
+        """Check an agent failure against the execution it targets, if it targets one."""
         if failure.inference_request_id is None:
             return
         inference = self.inference(failure.inference_request_id)
         if inference is None:
             raise ValueError(f"{name} names the unknown inference of an agent failure")
-        agent = None
-        if error.operation_kind is OperationKind.AGENT_EXECUTION:
-            agent = self.agent(error.operation_id)
-        if agent is not None and inference.consumer_id != agent.agent_id:
-            raise ValueError(f"{name} names the inference of another consumer")
+        if agent is not None:
+            if inference.consumer_id != agent.agent_id:
+                raise ValueError(f"{name} names the inference of another consumer")
+            if failure.inference_request_id not in agent.inference_request_ids:
+                raise ValueError(f"{name} names the inference of another execution")
         if failure.category is AgentFailureCategory.MODEL_FAILURE and not same(
             failure.inference_failure, inference.failure
         ):
@@ -500,10 +508,17 @@ class ExecutionRecord:
                 and agent.outcome is AgentOutcome.SUCCESS
             ):
                 raise ValueError(f"{name} attributes a failure to a successful execution")
+            if failure.agent_failure is not None:
+                self._check_agent_failure(name, failure.agent_failure, agent)
         if failure.inference_request_id is not None:
             inference = self.inference(failure.inference_request_id)
             if inference is None:
                 raise ValueError(f"{name} names the unknown inference")
+            if inference.role is not ConsumerRole.COORDINATION or (
+                self.orchestration is not None
+                and inference.consumer_id != self.orchestration.orchestrator.orchestrator_id
+            ):
+                raise ValueError(f"{name} must name a coordination inference of its orchestrator")
             if failure.category is OrchestrationFailureCategory.MODEL_FAILURE and not same(
                 failure.inference_failure, inference.failure
             ):
@@ -552,6 +567,13 @@ class ExecutionRecord:
             raise ValueError(f"{name} claims more calls than the complete record holds")
         if total.coverage is MeasurementCoverage.UNAVAILABLE:
             return
+        if (
+            total.basis is TotalBasis.INDEPENDENT
+            and recorded_all
+            and not in_scope
+            and total.count > 0
+        ):
+            raise ValueError(f"{name} contradicts a complete record with no call in scope")
         contributing = [
             measurement.count
             for i in in_scope
@@ -626,21 +648,30 @@ def _auxiliary_consumers(inferences: tuple[InferenceEvidence, ...]) -> set[str]:
 
 
 def _check_comparable_totals(totals: tuple[TokenTotal, ...]) -> None:
-    """A part cannot exceed the whole of the same scope and provenance.
+    """A part cannot exceed a complete total that demonstrably contains it.
 
-    Two complete totals of one key are already held to the recorded measurements.
+    Totals of one dimension and provenance are compared when their accounting
+    scopes are identical or, for a known measurement scope, when the complete one
+    covers every role and kind of call of the other. Nothing is added up.
     """
-
-    def key(total: TokenTotal) -> tuple:
-        return (
-            total.dimension,
-            frozenset(total.roles),
-            total.includes_unsuccessful,
-            total.source,
-            total.measurement_scope,
-        )
-
-    complete = {key(t): t.count for t in totals if t.coverage is MeasurementCoverage.COMPLETE}
-    for total in totals:
-        if total.count is not None and total.count > complete.get(key(total), total.count):
-            raise ValueError("a partial total exceeds the complete total of its scope")
+    for whole in totals:
+        if whole.coverage is not MeasurementCoverage.COMPLETE:
+            continue
+        for part in totals:
+            if part.count is None or part.count <= whole.count:
+                continue
+            if (part.dimension, part.source, part.measurement_scope) != (
+                whole.dimension,
+                whole.source,
+                whole.measurement_scope,
+            ):
+                continue
+            roles, covered = set(part.roles), set(whole.roles)
+            if roles == covered and part.includes_unsuccessful == whole.includes_unsuccessful:
+                raise ValueError("a partial total exceeds the complete total of its scope")
+            if (
+                whole.measurement_scope in KNOWN_MEASUREMENT_SCOPES
+                and roles <= covered
+                and part.includes_unsuccessful <= whole.includes_unsuccessful
+            ):
+                raise ValueError("a contained total exceeds the complete total of a broader scope")

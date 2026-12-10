@@ -37,6 +37,7 @@ _TOKEN_SHAPE = re.compile(
 _SENSITIVE_KEY_PARTS = (
     "accesskey",
     "accesstoken",
+    "accountkey",
     "apikey",
     "apitoken",
     "authorization",

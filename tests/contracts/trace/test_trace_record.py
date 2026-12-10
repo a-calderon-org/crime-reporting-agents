@@ -10,6 +10,7 @@ from synthetic_trace import (
     agent_error,
     authorized,
     context,
+    decision,
     equivalent_budget,
     error,
     failed,
@@ -20,9 +21,9 @@ from synthetic_trace import (
     record,
     section,
 )
-from synthetic_configuration import agent_assignment, limits
+from synthetic_configuration import agent_assignment, limits, policy
 
-from src.contracts.agents import AgentOutcome
+from src.contracts.agents import AgentFailure, AgentFailureCategory, AgentOutcome
 from src.contracts.configuration import ResourceDimension
 from src.contracts.errors import ErrorOrigin, OperationKind
 from src.contracts.models import (
@@ -31,10 +32,16 @@ from src.contracts.models import (
     InferenceParameters,
     ModelReference,
 )
-from src.contracts.orchestration import OrchestrationOutcome
+from src.contracts.orchestration import (
+    OrchestrationFailure,
+    OrchestrationFailureCategory,
+    OrchestrationOutcome,
+    OrderingConstraint,
+)
 from src.contracts.trace import (
     ArtifactFormat,
     ArtifactReference,
+    ConsumerRole,
     DeviationCode,
     ExecutionOutcome,
     find_deviations,
@@ -423,3 +430,123 @@ def test_a_complete_report_with_deviations_is_still_traceable_as_success():
     )
     found = {d.code for d in find_deviations(replace(swapped, sections=relabelled))}
     assert DeviationCode.SECTION_TYPE_DIFFERS in found
+
+
+INTRODUCTION_FIRST = OrderingConstraint("introduction", "development")
+
+
+def ordered_run(order, **changes):
+    """Agents executed in ``order``, with decisions recorded in the same order."""
+    held = authorized(
+        multi_agent(execution_policy=policy(ordering_constraints=(INTRODUCTION_FIRST,)))
+    )
+    values = {
+        "configuration": held,
+        "inferences": tuple(inference(f"inf-{n}", a) for n, a in enumerate(order, start=1)),
+        "agents": tuple(agent(a, n, step_id=f"step-{n}") for n, a in enumerate(order, start=1)),
+        "orchestration": orchestration(
+            *(decision(n, a) for n, a in enumerate(order, start=1))
+        ),
+    }
+    return record(**{**values, **changes})
+
+
+def order_deviations(subject):
+    return [
+        d for d in find_deviations(subject) if d.code is DeviationCode.EXECUTION_ORDER_DIFFERS
+    ]
+
+
+def test_an_execution_order_forbidden_by_the_policy_is_a_deviation():
+    reversed_run = ordered_run(("development", "introduction"))
+    assert reversed_run.outcome is ExecutionOutcome.SUCCESS
+    assert len(order_deviations(reversed_run)) == 1
+    unobserved = replace(
+        reversed_run,
+        orchestration=None,
+        agents=tuple(replace(a, step_id=None) for a in reversed_run.agents),
+    )
+    assert len(order_deviations(unobserved)) == 1
+
+
+def test_permitted_or_unshown_orders_are_not_deviations():
+    assert order_deviations(ordered_run(("introduction", "development"))) == []
+    alone = ordered_run(
+        ("development",),
+        outcome=ExecutionOutcome.FAILED,
+        errors=(error(),),
+    )
+    assert order_deviations(alone) == []
+
+
+def coordination_failure(consumer_id="orchestrator", role=ConsumerRole.COORDINATION, **changes):
+    call = inference("inf-1", consumer_id, InferenceOutcome.FAILED, role)
+    failure = OrchestrationFailure(
+        OrchestrationFailureCategory.MODEL_FAILURE,
+        "Synthetic.",
+        inference_failure=TIMEOUT,
+        inference_request_id="inf-1",
+    )
+    reported = error(
+        origin=ErrorOrigin.ORCHESTRATION, code="model_failure", component_failure=failure
+    )
+    return failed(inferences=(call,), errors=(reported,), **changes)
+
+
+def test_orchestration_failures_name_coordination_inferences_only():
+    assert coordination_failure()
+    assert coordination_failure(orchestration=orchestration(outcome=None))
+    with pytest.raises(ValueError, match="coordination inference"):
+        coordination_failure("introduction", ConsumerRole.REPORT_GENERATION)
+
+
+def test_orchestration_failures_name_the_recorded_orchestrator():
+    with pytest.raises(ValueError, match="coordination inference"):
+        coordination_failure("another-orchestrator", orchestration=orchestration(outcome=None))
+
+
+def two_attempts(errors):
+    broken = {"outcome": AgentOutcome.FAILED, "section_id": None}
+    return failed(
+        inferences=tuple(
+            inference(f"inf-{n}", outcome=InferenceOutcome.FAILED) for n in (1, 2)
+        ),
+        agents=(agent(number=1, **broken), agent(number=2, **broken)),
+        errors=errors,
+    )
+
+
+def model_failure(inference_id):
+    return AgentFailure(
+        AgentFailureCategory.MODEL_FAILURE,
+        "Synthetic.",
+        inference_failure=TIMEOUT,
+        inference_request_id=inference_id,
+    )
+
+
+def attempt_error(number, inference_id):
+    return agent_error(
+        number, code="model_failure", component_failure=model_failure(inference_id)
+    )
+
+
+def test_agent_failures_are_bound_to_their_own_execution():
+    subject = two_attempts((attempt_error(1, "inf-1"), attempt_error(2, "inf-2")))
+    assert [a.agent_request_id for a in subject.agents] == ["agent-request-1", "agent-request-2"]
+    with pytest.raises(ValueError, match="another execution"):
+        two_attempts((attempt_error(1, "inf-1"), attempt_error(2, "inf-1")))
+
+
+def test_agent_failures_reported_by_the_orchestrator_are_bound_too():
+    wrapped = OrchestrationFailure(
+        OrchestrationFailureCategory.AGENT_FAILURE,
+        "Synthetic.",
+        agent_request_id="agent-request-2",
+        agent_failure=model_failure("inf-1"),
+    )
+    reported = error(
+        origin=ErrorOrigin.ORCHESTRATION, code="agent_failure", component_failure=wrapped
+    )
+    with pytest.raises(ValueError, match="another execution"):
+        two_attempts((attempt_error(1, "inf-1"), attempt_error(2, "inf-2"), reported))

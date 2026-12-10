@@ -15,7 +15,11 @@ from src.contracts.errors import (
     validate_error_causes,
 )
 from src.contracts.inputs import InputProcessingFailure, InputProcessingFailureCategory
-from src.contracts.models import InferenceFailure, InferenceFailureCategory
+from src.contracts.models import (
+    InferenceFailure,
+    InferenceFailureCategory,
+    InferenceParameters,
+)
 from src.contracts.orchestration import OrchestrationFailure, OrchestrationFailureCategory
 from src.contracts.skills import SkillReference
 from src.domain import FrozenMap
@@ -213,3 +217,15 @@ def test_ordinary_nested_keys_are_accepted():
     reject_sensitive_content(
         FrozenMap({"response_format": {"eos_token_id": 2, "stop": ["a"]}}), "payload"
     )
+
+
+@pytest.mark.parametrize("key", ["account_key", "AccountKey", "account-key", "ACCOUNT KEY"])
+def test_nested_account_keys_are_rejected(key):
+    parameters = InferenceParameters(provider_options={"transport": {key: "c3ludGhldGlj"}})
+    with pytest.raises(ValueError, match="under a key"):
+        reject_sensitive_content(parameters, "parameters")
+
+
+def test_nested_account_options_without_a_key_secret_are_accepted():
+    options = {"transport": {"account_id": "synthetic", "accounting": {"enabled": True}}}
+    reject_sensitive_content(InferenceParameters(provider_options=options), "parameters")

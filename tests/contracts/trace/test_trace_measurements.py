@@ -513,3 +513,94 @@ def test_call_limits_do_not_depend_on_measurement_scope(limit, expected):
     subject = run(calls_of_scope(UNKNOWN_SCOPE, 10, 20, 30), budget=budget)
     item = assessment(subject)
     assert (item.observed, item.compliance) == (3, expected)
+
+
+GENERATION_ONLY = (ConsumerRole.REPORT_GENERATION,)
+
+
+def test_a_total_without_a_measurement_scope_confirms_nothing():
+    empty = token_total(
+        count=0, calls_observed=0, calls_in_scope=0, source=None, measurement_scope=None
+    )
+    subject = run((), empty, budget=output_budget(60))
+    kept = subject.resources.token_totals[0]
+    assert (kept.count, kept.coverage, kept.measurement_scope) == (0, COMPLETE, None)
+    item = assessment(subject)
+    assert (item.compliance, item.observed) == (BudgetCompliance.UNCONFIRMED, None)
+    known = run((), empty, independent(count=0), budget=output_budget(60))
+    assert assessment(known).compliance is BudgetCompliance.WITHIN_LIMIT
+
+
+@pytest.mark.parametrize("coverage", [PARTIAL, COMPLETE])
+@pytest.mark.parametrize(
+    "calls",
+    [(), (inference("inf-other", "reader", role=ConsumerRole.INPUT_PROCESSING),)],
+    ids=["no-calls", "only-calls-outside-the-scope"],
+)
+def test_positive_independent_totals_over_a_known_empty_scope_are_rejected(coverage, calls):
+    with pytest.raises(ValueError, match="contradicts"):
+        run(calls, independent(coverage, 61), budget=output_budget(60))
+
+
+@pytest.mark.parametrize("coverage", [PARTIAL, MeasurementCoverage.UNAVAILABLE])
+def test_independent_totals_stand_unless_the_scope_is_provably_empty(coverage):
+    assert run((), independent(PARTIAL, 61), coverage=coverage)
+    assert run((), independent(PARTIAL, 0))
+    assert run((), independent(count=0))
+    assert run(three_calls(None, None, None), independent(PARTIAL, 61))
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        independent(count=100, roles=GENERATION_ONLY),
+        independent(PARTIAL, 100, roles=GENERATION_ONLY),
+        independent(count=100, includes_unsuccessful=False),
+    ],
+    ids=["complete-fewer-roles", "partial-fewer-roles", "successful-calls-only"],
+)
+def test_a_contained_total_cannot_exceed_a_complete_broader_one(part):
+    with pytest.raises(ValueError, match="contained total exceeds"):
+        run((), part, independent(count=50), coverage=UNAVAILABLE)
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        (independent(count=50, roles=GENERATION_ONLY), independent(count=50)),
+        (
+            independent(count=100, roles=GENERATION_ONLY, source=MeasurementSource.LOCALLY_OBSERVED),
+            independent(count=50),
+        ),
+        (
+            independent(
+                count=100,
+                roles=GENERATION_ONLY,
+                measurement_scope=MeasurementScope.END_TO_END_REQUEST,
+            ),
+            independent(count=50),
+        ),
+        (
+            independent(
+                count=100,
+                roles=(ConsumerRole.REPORT_GENERATION, ConsumerRole.INPUT_PROCESSING),
+            ),
+            independent(count=50),
+        ),
+        (
+            independent(count=100, roles=GENERATION_ONLY),
+            independent(count=50, includes_unsuccessful=False),
+        ),
+        (independent(count=100, roles=GENERATION_ONLY), independent(PARTIAL, 50)),
+    ],
+    ids=[
+        "within",
+        "other-source",
+        "other-scope",
+        "overlapping-roles",
+        "not-contained-calls",
+        "partial-superset",
+    ],
+)
+def test_totals_without_a_demonstrated_contradiction_are_accepted(first, second):
+    assert run((), first, second, coverage=UNAVAILABLE)
