@@ -9,16 +9,24 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from ...domain import CaseContext
+from ..agents import AgentOutcome
 from ..configuration import FactAccess
 from ..experiments import SeedApplication
 from ..models import InferenceOutcome, ModelReference, ParameterStatus
-from ..orchestration import FactProjection, OrchestrationStrategy
+from ..orchestration import (
+    DependencyCondition,
+    FactProjection,
+    FailurePropagationPolicy,
+    OrchestrationPolicy,
+    OrchestrationStrategy,
+)
 from ._validation import freeze_instances, require_instance, same
 from .configuration import AuthorizedConfiguration
-from .enums import BudgetCompliance, ConsumerRole, DeviationCode
+from .enums import BudgetCompliance, ConsumerRole, DeviationCode, MeasurementCoverage
 from .record import ExecutionRecord
 
 _Code = DeviationCode
+_UNSUCCESSFUL = (AgentOutcome.PARTIAL, AgentOutcome.FAILED)
 
 
 @dataclass(frozen=True)
@@ -159,6 +167,44 @@ def _agents(record: ExecutionRecord, configuration: AuthorizedConfiguration):
         for order in policy.ordering_constraints
     ):
         yield Deviation(_Code.EXECUTION_ORDER_DIFFERS, record.identity.run_id)
+    yield from _dependencies(record, policy)
+    if policy.failure_policy is FailurePropagationPolicy.FAIL_FAST:
+        yield from _fail_fast(record)
+
+
+def _dependencies(record: ExecutionRecord, policy: OrchestrationPolicy):
+    """Executions whose predecessor requirement the evidence shows to be unmet.
+
+    Only executions recorded earlier count. A predecessor recorded nowhere is
+    missing only when agent coverage is complete, and an earlier predecessor
+    without an observed result is not shown to have failed.
+    """
+    complete = record.resources.agent_coverage is MeasurementCoverage.COMPLETE
+    recorded = {item.agent_id for item in record.agents}
+    for index, item in enumerate(record.agents):
+        for dependency in policy.dependencies_of(item.agent_id):
+            earlier = [
+                other.outcome
+                for other in record.agents[:index]
+                if other.agent_id == dependency.predecessor_id
+            ]
+            if not earlier:
+                unmet = complete or dependency.predecessor_id in recorded
+            else:
+                unmet = dependency.condition is DependencyCondition.SUCCEEDED and all(
+                    outcome in _UNSUCCESSFUL for outcome in earlier
+                )
+            if unmet:
+                yield Deviation(_Code.AGENT_DEPENDENCY_VIOLATED, item.agent_request_id)
+
+
+def _fail_fast(record: ExecutionRecord):
+    """Executions that followed an agent observed to be partial or failed."""
+    stopped = False
+    for item in record.agents:
+        if stopped:
+            yield Deviation(_Code.FAIL_FAST_VIOLATED, item.agent_request_id)
+        stopped = stopped or item.outcome in _UNSUCCESSFUL
 
 
 def _sections(record: ExecutionRecord, configuration: AuthorizedConfiguration):

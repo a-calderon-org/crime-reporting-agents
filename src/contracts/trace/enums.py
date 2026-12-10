@@ -102,6 +102,8 @@ class DeviationCode(StrEnum):
     SECTION_TYPE_DIFFERS = "section_type_differs"
     AGENT_EXECUTION_LIMIT_EXCEEDED = "agent_execution_limit_exceeded"
     EXECUTION_ORDER_DIFFERS = "execution_order_differs"
+    AGENT_DEPENDENCY_VIOLATED = "agent_dependency_violated"
+    FAIL_FAST_VIOLATED = "fail_fast_violated"
     CONTEXT_DIFFERS_FROM_DECISION = "context_differs_from_decision"
     UNAUTHORIZED_SECTION_SOURCE = "unauthorized_section_source"
     UNAUTHORIZED_FACT = "unauthorized_fact"

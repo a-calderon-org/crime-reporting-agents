@@ -19,6 +19,7 @@ from synthetic_trace import (
     multi_agent,
     orchestration,
     record,
+    resources,
     section,
 )
 from synthetic_configuration import agent_assignment, limits, policy
@@ -33,6 +34,9 @@ from src.contracts.models import (
     ModelReference,
 )
 from src.contracts.orchestration import (
+    AgentDependency,
+    DependencyCondition,
+    FailurePropagationPolicy,
     OrchestrationFailure,
     OrchestrationFailureCategory,
     OrchestrationOutcome,
@@ -44,6 +48,7 @@ from src.contracts.trace import (
     ConsumerRole,
     DeviationCode,
     ExecutionOutcome,
+    MeasurementCoverage,
     find_deviations,
     validate_execution_record,
 )
@@ -550,3 +555,161 @@ def test_agent_failures_reported_by_the_orchestrator_are_bound_too():
     )
     with pytest.raises(ValueError, match="another execution"):
         two_attempts((attempt_error(1, "inf-1"), attempt_error(2, "inf-2"), reported))
+
+
+DEPENDENCY = "agent_dependency_violated"
+FAIL_FAST = "fail_fast_violated"
+OK, PART, BAD = AgentOutcome.SUCCESS, AgentOutcome.PARTIAL, AgentOutcome.FAILED
+
+
+def governed_run(
+    *executions,
+    condition=None,
+    failure_policy=FailurePropagationPolicy.FAIL_FAST,
+    coverage=MeasurementCoverage.COMPLETE,
+):
+    """A failed run of ``(agent_id, outcome)`` executions under an authorized policy.
+
+    With ``condition``, development depends on introduction.
+    """
+    dependencies = (
+        () if condition is None else (AgentDependency("development", "introduction", condition),)
+    )
+    held = authorized(
+        multi_agent(
+            execution_policy=policy(dependencies=dependencies, failure_policy=failure_policy)
+        )
+    )
+    numbered = tuple(enumerate(executions, start=1))
+    return failed(
+        configuration=held,
+        resources=resources(agent_coverage=coverage),
+        inferences=tuple(inference(f"inf-{n}", a) for n, (a, _) in numbered),
+        agents=tuple(
+            agent(
+                a,
+                n,
+                outcome=outcome,
+                section_id=None if outcome in (None, BAD) else f"section-{n}",
+            )
+            for n, (a, outcome) in numbered
+        ),
+        errors=(error(), *(agent_error(n) for n, (_, o) in numbered if o in (PART, BAD))),
+    )
+
+
+def breaches(subject, code):
+    return [d.subject_id for d in find_deviations(subject) if d.code == code]
+
+
+@pytest.mark.parametrize("condition", list(DependencyCondition))
+def test_a_missing_predecessor_is_reported_with_complete_coverage(condition):
+    subject = governed_run(("development", OK), condition=condition)
+    assert breaches(subject, DEPENDENCY) == ["agent-request-1"]
+
+
+@pytest.mark.parametrize("coverage", [MeasurementCoverage.COMPLETE, MeasurementCoverage.PARTIAL])
+@pytest.mark.parametrize("condition", list(DependencyCondition))
+def test_a_predecessor_that_runs_too_late_is_reported(condition, coverage):
+    subject = governed_run(
+        ("development", OK), ("introduction", OK), condition=condition, coverage=coverage
+    )
+    assert breaches(subject, DEPENDENCY) == ["agent-request-1"]
+
+
+@pytest.mark.parametrize(
+    "condition, outcome, expected",
+    [
+        (DependencyCondition.EXECUTED, OK, []),
+        (DependencyCondition.EXECUTED, PART, []),
+        (DependencyCondition.EXECUTED, BAD, []),
+        (DependencyCondition.SUCCEEDED, OK, []),
+        (DependencyCondition.SUCCEEDED, PART, ["agent-request-2"]),
+        (DependencyCondition.SUCCEEDED, BAD, ["agent-request-2"]),
+        (DependencyCondition.SUCCEEDED, None, []),
+    ],
+)
+def test_a_dependency_is_judged_on_the_earlier_predecessor(condition, outcome, expected):
+    subject = governed_run(("introduction", outcome), ("development", OK), condition=condition)
+    assert breaches(subject, DEPENDENCY) == expected
+
+
+@pytest.mark.parametrize("condition", list(DependencyCondition))
+def test_incomplete_evidence_does_not_establish_a_missing_predecessor(condition):
+    subject = governed_run(
+        ("development", OK), condition=condition, coverage=MeasurementCoverage.PARTIAL
+    )
+    assert breaches(subject, DEPENDENCY) == []
+
+
+def test_a_later_predecessor_does_not_satisfy_an_earlier_execution():
+    subject = governed_run(
+        ("development", OK),
+        ("introduction", OK),
+        ("development", OK),
+        condition=DependencyCondition.SUCCEEDED,
+    )
+    assert breaches(subject, DEPENDENCY) == ["agent-request-1"]
+    assert breaches(subject, DeviationCode.REPEATED_AGENT_EXECUTION) == ["agent-request-3"]
+    retried = governed_run(
+        ("introduction", BAD),
+        ("development", OK),
+        ("introduction", OK),
+        condition=DependencyCondition.SUCCEEDED,
+    )
+    assert breaches(retried, DEPENDENCY) == ["agent-request-2"]
+
+
+def test_a_successful_run_with_an_unmet_dependency_stays_representable():
+    held = authorized(
+        multi_agent(
+            execution_policy=policy(
+                dependencies=(
+                    AgentDependency("development", "introduction", DependencyCondition.EXECUTED),
+                )
+            )
+        )
+    )
+    subject = record(
+        configuration=held,
+        inferences=(inference("inf-1", "development"), inference("inf-2")),
+        agents=(agent("development", 1), agent("introduction", 2)),
+    )
+    assert subject.outcome is ExecutionOutcome.SUCCESS
+    assert breaches(subject, DEPENDENCY) == ["agent-request-1"]
+
+
+@pytest.mark.parametrize(
+    "outcomes, expected",
+    [
+        ((OK, OK, OK), []),
+        ((OK, BAD), []),
+        ((OK, PART), []),
+        ((OK, BAD, OK), ["agent-request-3"]),
+        ((OK, PART, OK), ["agent-request-3"]),
+        ((BAD, BAD), ["agent-request-2"]),
+        ((BAD, OK, OK), ["agent-request-2", "agent-request-3"]),
+        ((None, OK), []),
+    ],
+)
+def test_executions_after_an_unsuccessful_agent_breach_fail_fast(outcomes, expected):
+    names = ("introduction", "development", "conclusion")
+    subject = governed_run(*zip(names, outcomes))
+    assert breaches(subject, FAIL_FAST) == expected
+
+
+def test_an_observed_failure_is_enough_with_incomplete_coverage():
+    names = (("introduction", BAD), ("development", OK))
+    subject = governed_run(*names, coverage=MeasurementCoverage.PARTIAL)
+    assert breaches(subject, FAIL_FAST) == ["agent-request-2"]
+
+
+def test_continue_independent_permits_later_executions_but_keeps_dependencies():
+    subject = governed_run(
+        ("introduction", BAD),
+        ("development", OK),
+        condition=DependencyCondition.SUCCEEDED,
+        failure_policy=FailurePropagationPolicy.CONTINUE_INDEPENDENT,
+    )
+    assert breaches(subject, FAIL_FAST) == []
+    assert breaches(subject, DEPENDENCY) == ["agent-request-2"]

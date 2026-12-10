@@ -836,7 +836,9 @@ All identifiers and seeds are supplied; none is generated. An execution has eith
 | Deviations | `find_deviations(record, case_contexts)` |
 | Unavailable evidence | `ExecutionRecord.unavailable_evidence()` and `None` values |
 
-A record rejects evidence that **contradicts itself**: another run, duplicate or dangling references, a misattributed consumer or role, or an impossible outcome. It does not reject evidence that a run **departed from its configuration**, such as another model, an unauthorized fact, coordination inference under deterministic orchestration, or an exceeded budget; those are listed as deviations. Finding none does not show compliance. The configuration is never changed to match what happened. An identifier alone does not reconstruct a configuration the record does not hold.
+A record rejects evidence that **contradicts itself**: another run, duplicate or dangling references, a misattributed consumer or role, or an impossible outcome. It does not reject evidence that a run **departed from its configuration**, such as another model, an unauthorized fact, coordination inference under deterministic orchestration, or an exceeded budget; those are listed as deviations. Finding none does not show compliance.
+
+The authorized execution policy is compared with the ordered agent executions. An execution is reported when an agent dependency is unmet by the executions before it, or, under `FAIL_FAST`, when it follows a partial or failed agent. A predecessor that is recorded nowhere counts as missing only with complete agent coverage, and one without an observed result is not treated as failed. The configuration is never changed to match what happened. An identifier alone does not reconstruct a configuration the record does not hold.
 
 ### Inference Roles
 
