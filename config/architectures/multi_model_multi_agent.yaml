@@ -1,0 +1,30 @@
+# Draft architecture declaration. Not executable: no loader reads this file.
+# Keys under `architecture` are the fields of ArchitectureConfiguration.
+# `unresolved` lists the open decisions. Any other null or empty value does not
+# apply to this variant. Identifiers are preliminary.
+# When assigned, at least two agents have demonstrably different identities
+# (provider, model or known revision).
+schema_version: 1
+configuration_status: draft
+
+architecture:
+  configuration_id: multi_model_multi_agent
+  version: "0-draft"
+  variant: multi_model_multi_agent
+  required_section_types: [introduction, development, conclusion]
+  generation: null
+  agent_ids: [introduction, development, conclusion]
+  agent_assignments: []
+  skill_mode: null
+  orchestrator: null
+  execution_policy: null
+  context: null
+
+unresolved:
+  - agent_assignments.introduction
+  - agent_assignments.development
+  - agent_assignments.conclusion
+  - orchestrator
+  - execution_policy
+  - skill_mode
+  - context

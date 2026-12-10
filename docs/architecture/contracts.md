@@ -1,8 +1,8 @@
 # Conceptual Contracts
 
-This document describes the contracts through which components interact and the responsibilities each contract carries. The domain contracts (`src/domain/`), the model abstraction contracts (`src/contracts/models/`), the agent and skill contracts (`src/contracts/agents/`, `src/contracts/skills/`), the orchestration contracts (`src/contracts/orchestration/`), and the input and conversation contracts (`src/contracts/inputs/`, `src/contracts/conversation/`) are implemented and are described as built. Every other contract below is conceptual: no Python classes exist for it, and its names and fields are not final. Contracts are defined and tested in Phase 02; see [overview.md](overview.md#status-terminology) for status terminology.
+This document describes the contracts through which components interact and the responsibilities each contract carries. The domain contracts (`src/domain/`), the model abstraction contracts (`src/contracts/models/`), the agent and skill contracts (`src/contracts/agents/`, `src/contracts/skills/`), the orchestration contracts (`src/contracts/orchestration/`), the input and conversation contracts (`src/contracts/inputs/`, `src/contracts/conversation/`), and the configuration and experiment contracts (`src/contracts/configuration/`, `src/contracts/experiments/`) are implemented and are described as built. Every other contract below is conceptual: no Python classes exist for it, and its names and fields are not final. Contracts are defined and tested in Phase 02; see [overview.md](overview.md#status-terminology) for status terminology.
 
-Domain, model, agent, skill, orchestration, input, and conversation contract names (for example `CaseFact`, `AgentRequest`, or `OrchestrationRequest`) are the names of the implemented classes. Identifiers of other contracts written in code font are **provisional contract names**: they fix vocabulary for the documentation and may change when those contracts are implemented.
+Domain, model, agent, skill, orchestration, input, conversation, configuration, and experiment contract names (for example `CaseFact`, `AgentRequest`, or `OrchestrationRequest`) are the names of the implemented classes. Identifiers of other contracts written in code font are **provisional contract names**: they fix vocabulary for the documentation and may change when those contracts are implemented.
 
 ## Contract Principles
 
@@ -527,7 +527,7 @@ In every outcome `clarification_requests` equals the open requests of the suppli
 - `dependencies`: `EXECUTED` requires the predecessor to have executed earlier with any outcome. It establishes execution only, not success, a usable or complete section, or factual correctness. `SUCCEEDED` requires an earlier `SUCCESS`, so `PARTIAL` and `FAILED` do not satisfy it.
 - `ordering_constraints`: when both agents execute, the first executes earlier. Neither is required to execute.
 
-Self-dependencies, duplicates, and cycles through dependencies and orderings are rejected; the request rejects unknown agents. There is no implicit unlimited value, no retry, and no recovery. Matched-budget definitions, aggregate token limits, and experiment configuration resolution belong to later work. Nothing enforces budgets at run time, schedules, or estimates cost.
+Self-dependencies, duplicates, and cycles through dependencies and orderings are rejected; the request rejects unknown agents. There is no implicit unlimited value, no retry, and no recovery. Matched budgets and aggregate token limits are declared by the [configuration contracts](#configuration-and-experiment-contracts); experiment configuration resolution belongs to later work. Nothing enforces budgets at run time, schedules, or estimates cost.
 
 ### Failure Propagation
 
@@ -723,11 +723,67 @@ python -m pytest tests/contracts/inputs tests/contracts/conversation
 
 ## Configuration and Experiment Contracts
 
-Status: **Planned: Phase 02**.
+Status: **Implemented** (Phase 02, work item CRA-33) in `src/contracts/configuration/` and `src/contracts/experiments/`. They are frozen dataclasses and string-valued enumerations that use the standard library and the public contracts above. They load no file, resolve no reference, select nothing, and run nothing. Research profiles are not an input to either package. Experiment contracts depend on configuration contracts, never the reverse.
 
-- Operational configuration: available models, agent-model assignments, inference parameters, skill assignments, orchestration strategies, and language.
-- Experiment definition: an explicit, complete description of the conditions of a run. See [experimental-architecture.md](experimental-architecture.md).
-- Research profiles are descriptive and are not an input to either contract. See [configuration.md](configuration.md).
+### Configuration Contracts
+
+| Contract | Fields | Purpose |
+|---|---|---|
+| `ModelCatalogEntry`, `ModelCatalog` | alias, model, enabled; catalog identifier, version, entries | Declared models |
+| `ArchitectureConfiguration` | identifier, version, variant, required section types, generation, agent identifiers, agent assignments, skill mode, orchestrator, execution policy, context | One architecture variant and its consumers |
+| `MonolithicGeneration` | generator identifier, model assignment, instructions | The single baseline generation |
+| `ContextRule`, `ContextConfiguration` | consumer, fact access, fact keys, fact projection, previous-section sources | Reusable context distribution |
+| `ResourceLimits`, `BudgetConfiguration` | three aggregate limits; identifier, version, mode, matched dimensions, limits, accounting scope | [Computational budgets](computational-budgets.md) |
+| `CompatibilityPolicy` | unsupported parameters, silent adjustments, model overrides | Parameter override policy |
+| `ConversationConditions` | language policy, interactive, clarification limits, clarification policy | Conversation conditions |
+
+Enumerations: `ConfigurationStatus`, `ArchitectureVariant`, `SkillMode`, `FactAccess`, `BudgetComparisonMode`, `ResourceDimension`, and `UnsupportedParameterAction`. Variant rules are described in [architecture-variants.md](architecture-variants.md).
+
+| Check | What it verifies |
+|---|---|
+| `validate_model_assignments` | Unique consumers; every model declared and enabled |
+| `validate_skill_definitions` | One skill version has one definition |
+| `validate_equivalent_budgets` | Matched dimensions, limits, and scope agree |
+| `validate_context_policy` | A supplied case policy matches the declaration |
+
+### Experiment Contracts
+
+| Contract | Fields | Purpose |
+|---|---|---|
+| `ExperimentDefinition` | identifier, version, name, status, model catalog, conditions, comparisons | One versioned experiment |
+| `ExperimentCondition` | identifier, status, architecture, budget, conversation, dataset, repetition, compatibility, parameter selection | One condition |
+| `ComparisonDeclaration` | identifier, condition identifiers, varied factors, budget mode | What is compared and what varies |
+| `RepetitionPolicy` | seeds, repetitions per seed, seed application | Experiment-level seeds |
+| `SyntheticDatasetReference` | dataset identifier, version, split, synthetic | Reference to synthetic data |
+| `ParameterSelection` | authorization reference, selection dataset, trials per model, equal search budget, freeze, search method, objective metric | Declared selection procedure |
+
+Enumerations: `DatasetSplit`, `SeedApplication`, and `ExperimentalFactor`. `differing_factors` lists the factors that differ between conditions; `validate_comparison` checks a declaration against them.
+
+### Completeness
+
+Contradictory declarations are rejected in every state. Open decisions are allowed only in a `DRAFT`, and `unresolved()` lists them. A `READY` condition has:
+
+- A complete architecture: required structure, every consumer's model and instructions, skill mode, context rules, and, for multi-agent variants, orchestrator and execution policy.
+- A budget with its matched dimensions and limits, conversation conditions, a synthetic dataset reference, seeds and repetitions, and a compatibility policy.
+- A parameter selection record, with its search method and objective metric identifiers, when model overrides are permitted.
+- For multi-agent variants, enough [revision information](architecture-variants.md#model-identity) to show the classification.
+- `max_output_tokens` for every model consumer. Other inference parameters may stay unspecified; unspecified is not neutral.
+
+A `READY` experiment also has a model catalog, at least one condition, and only ready conditions.
+
+**Readiness is structural.** It does not establish that a model, provider, or dataset is available, that parameters are supported, that a run is feasible, or that budgets will be respected.
+
+### Identity and Immutability
+
+Experiments, catalogs, architectures, and budgets carry explicit identifiers and versions. A condition is identified by its experiment identifier, experiment version, and condition identifier. Within an experiment, one configuration identifier and version stands for one content; across experiments nothing checks this. Objects are frozen and collections are tuples. All values are requested conditions; effective conditions are reported by the [model abstraction](#model-abstraction-contracts).
+
+Credentials have no field. Instruction text and experiment identifiers are checked with the same bounded heuristic as other contracts, which is not a secret scanner.
+
+### Running the Configuration and Experiment Contract Tests
+
+```bash
+python -m pytest tests/contracts/configuration tests/contracts/experiments
+```
 
 ## Execution Trace and Error Contracts
 

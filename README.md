@@ -41,6 +41,8 @@ This describes the **target design**. It is documented, not implemented. The off
 | [Orchestration](docs/architecture/orchestration.md) | Central coordination and interchangeable strategies |
 | [Experimental architecture](docs/architecture/experimental-architecture.md) | Benchmarking, ablation, evaluation boundary, and traceability |
 | [Configuration](docs/architecture/configuration.md) | Operational configuration and research profile separation |
+| [Architecture variants](docs/architecture/architecture-variants.md) | Monolithic, single-model, and multi-model variant configuration |
+| [Computational budgets](docs/architecture/computational-budgets.md) | Equivalent and natural budget configuration |
 
 ## Planned System Capabilities
 
@@ -92,7 +94,7 @@ None of the capabilities in this section is currently available.
 
 ## Current Repository Status
 
-The repository contains a minimal code foundation, the [domain](docs/architecture/contracts.md#domain-contracts), [model abstraction](docs/architecture/contracts.md#model-abstraction-contracts), [agent and skill](docs/architecture/contracts.md#agent-and-skill-contracts), [orchestration](docs/architecture/contracts.md#orchestration-contracts), and [input and conversation](docs/architecture/contracts.md#input-and-conversation-contracts) contracts with their tests, [draft experiment configurations](docs/architecture/configuration.md#preliminary-experimental-configurations), and the [architectural documentation](docs/architecture/overview.md) for the design that follows. The documentation describes the target architecture; none of its components is implemented. The contracts are immutable data representations and interfaces with structural validation and no workflow or inference behavior.
+The repository contains a minimal code foundation, the [domain](docs/architecture/contracts.md#domain-contracts), [model abstraction](docs/architecture/contracts.md#model-abstraction-contracts), [agent and skill](docs/architecture/contracts.md#agent-and-skill-contracts), [orchestration](docs/architecture/contracts.md#orchestration-contracts), [input and conversation](docs/architecture/contracts.md#input-and-conversation-contracts), and [configuration and experiment](docs/architecture/contracts.md#configuration-and-experiment-contracts) contracts with their tests, [draft configuration declarations](docs/architecture/configuration.md), and the [architectural documentation](docs/architecture/overview.md) for the design that follows. The documentation describes the target architecture; none of its components is implemented. The contracts are immutable data representations and interfaces with structural validation and no workflow or inference behavior.
 
 | Component | Content |
 |---|---|
@@ -109,10 +111,14 @@ The repository contains a minimal code foundation, the [domain](docs/architectur
 | `src/contracts/inputs/` | Input contracts: language policy, candidate observations, processing requests, results, failures, request-to-result validation, and the input processor protocol |
 | `src/contracts/conversation/` | Conversation contracts: messages, history, clarification budget and termination, snapshots, requests, results, failures, progression and request-to-result validation, and the conversation handler protocol |
 | `tests/contracts/inputs/`, `tests/contracts/conversation/` | Pytest contract tests for the input and conversation contracts, using synthetic data and test-only stand-ins |
+| `src/contracts/configuration/` | Configuration contracts: model catalog, architecture variants, context distribution, budgets, compatibility, and conversation conditions |
+| `src/contracts/experiments/` | Experiment contracts: definitions, conditions, comparisons, seeds and repetitions, synthetic dataset references, and parameter selection records |
+| `tests/contracts/configuration/`, `tests/contracts/experiments/` | Pytest contract tests for the configuration and experiment contracts, using synthetic data |
 | `src/model_runner.py` | Local text generation with Hugging Face causal language models |
 | `src/utils.py` | Loading of the model configuration file |
 | `config/models.yaml` | Operational configuration: initial model list; not the final experimental selection |
 | `config/experiments/` | Draft, non-executable declarations: `controlled_benchmark.yaml` (shared conditions), `temperature_sensitivity.yaml` (explicit temperature conditions), `model_optimized_benchmark.yaml` (per-model selection, unresolved) |
+| `config/architectures/`, `config/budgets/` | Draft, non-executable declarations of the architecture variants and budget modes |
 | `profiles/` | Research artifacts: empty placeholder for future experimental model profiles |
 | `requirements.txt` | Dependencies for the two modules above |
 | `requirements-dev.txt` | Development and testing tools; Pytest runs the contract tests |
@@ -129,7 +135,7 @@ Limitations of the current state:
 - No orchestrator exists. Neither the deterministic nor the LLM-based strategy has been implemented or executed, and no experimental result has been produced.
 - No agent definition (`AGENT.md`), skill (`SKILL.md`), loader, or registry exists. The documented [Markdown formats](docs/architecture/contracts.md#declarative-definition-formats) are not read by anything.
 - The only tests are the contract tests. They run locally and are not part of continuous integration. `src/model_runner.py` and `src/utils.py` have no tests.
-- The experiment configurations are drafts with unresolved settings. Nothing loads or executes them.
+- The experiment, architecture, and budget declarations are drafts with unresolved settings. Nothing loads or executes them.
 - Model loading and inference have not been validated, and compatibility between the pinned dependencies and the configured models has not been verified.
 
 ## Current Repository Structure
@@ -144,6 +150,13 @@ crime-reporting-agents/
 ├── LICENSE
 ├── README.md
 ├── config/
+│   ├── architectures/
+│   │   ├── monolithic.yaml
+│   │   ├── multi_model_multi_agent.yaml
+│   │   └── single_model_multi_agent.yaml
+│   ├── budgets/
+│   │   ├── equivalent.yaml
+│   │   └── natural.yaml
 │   ├── experiments/
 │   │   ├── controlled_benchmark.yaml
 │   │   ├── model_optimized_benchmark.yaml
@@ -157,7 +170,9 @@ crime-reporting-agents/
 │       ├── data-flow.md
 │       ├── orchestration.md
 │       ├── experimental-architecture.md
-│       └── configuration.md
+│       ├── configuration.md
+│       ├── architecture-variants.md
+│       └── computational-budgets.md
 ├── profiles/
 │   └── .gitkeep
 ├── requirements.txt
@@ -176,6 +191,17 @@ crime-reporting-agents/
 │   │   │   ├── failures.py
 │   │   │   ├── requests.py
 │   │   │   └── results.py
+│   │   ├── configuration/
+│   │   │   ├── __init__.py
+│   │   │   ├── _validation.py
+│   │   │   ├── architecture.py
+│   │   │   ├── budgets.py
+│   │   │   ├── catalog.py
+│   │   │   ├── compatibility.py
+│   │   │   ├── consistency.py
+│   │   │   ├── context.py
+│   │   │   ├── conversation.py
+│   │   │   └── enums.py
 │   │   ├── conversation/
 │   │   │   ├── __init__.py
 │   │   │   ├── _validation.py
@@ -189,6 +215,16 @@ crime-reporting-agents/
 │   │   │   ├── requests.py
 │   │   │   ├── results.py
 │   │   │   └── snapshot.py
+│   │   ├── experiments/
+│   │   │   ├── __init__.py
+│   │   │   ├── _validation.py
+│   │   │   ├── comparisons.py
+│   │   │   ├── conditions.py
+│   │   │   ├── consistency.py
+│   │   │   ├── datasets.py
+│   │   │   ├── definitions.py
+│   │   │   ├── enums.py
+│   │   │   └── repetition.py
 │   │   ├── inputs/
 │   │   │   ├── __init__.py
 │   │   │   ├── _validation.py
@@ -262,12 +298,22 @@ crime-reporting-agents/
     │   │   ├── test_agent_protocol.py
     │   │   ├── test_agent_request.py
     │   │   └── test_agent_results.py
+    │   ├── configuration/
+    │   │   ├── synthetic_configuration.py
+    │   │   ├── test_architecture_configuration.py
+    │   │   ├── test_budget_configuration.py
+    │   │   ├── test_context_conversation.py
+    │   │   └── test_model_catalog.py
     │   ├── conversation/
     │   │   ├── synthetic_conversation.py
     │   │   ├── test_conversation_budget.py
     │   │   ├── test_conversation_exchange.py
     │   │   ├── test_conversation_progression.py
     │   │   └── test_conversation_snapshot.py
+    │   ├── experiments/
+    │   │   ├── synthetic_experiments.py
+    │   │   ├── test_experiment_conditions.py
+    │   │   └── test_experiment_definitions.py
     │   ├── inputs/
     │   │   ├── synthetic_inputs.py
     │   │   ├── test_input_requests.py
@@ -430,6 +476,14 @@ python -m pytest tests/contracts/inputs tests/contracts/conversation
 ```
 
 The tests process no input and run no conversation: their stand-ins return prebuilt synthetic results.
+
+### Running the Configuration and Experiment Contract Tests
+
+```bash
+python -m pytest tests/contracts/configuration tests/contracts/experiments
+```
+
+The tests load no configuration file, execute no model, and run no experiment.
 
 ### Software Validation and Experimental Evaluation
 

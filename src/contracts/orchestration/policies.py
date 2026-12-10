@@ -117,8 +117,11 @@ class OrchestrationPolicy:
     agent execution may involve several inference responses. It is neither an
     inference-call nor a token budget. ``max_coordination_inferences`` counts
     coordination model responses, successful or not, separately from agent
-    inference responses. There is no implicit unlimited value; matched-budget
-    definitions and aggregate token limits belong to later work.
+    inference responses. There is no implicit unlimited value. These are the
+    orchestration-specific execution limits only: aggregate and matched budgets,
+    token limits included, are declared by the configuration contracts
+    (``BudgetConfiguration``). Neither is enforced at run time here, and the
+    resources a run actually uses are not accounted for.
 
     Attributes:
         max_agent_executions: Positive limit; each agent executes at most once.

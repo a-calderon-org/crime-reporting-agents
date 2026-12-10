@@ -1,6 +1,6 @@
 # Experimental Architecture
 
-This document describes the architectural support required for benchmarking and controlled ablation studies, the boundary around independent evaluation, and the traceability of runs. The experiment infrastructure is **Planned**: no runner, dataset, metric, or evaluator exists today. What exists are three [draft experiment declarations](#named-benchmark-experiments) and the [model abstraction](contracts.md#model-abstraction-contracts) and [agent and skill](contracts.md#agent-and-skill-contracts) contracts. Skill ablation is expressible as an empty skill assignment; nothing executes it. See [overview.md](overview.md#status-terminology) for status terminology.
+This document describes the architectural support required for benchmarking and controlled ablation studies, the boundary around independent evaluation, and the traceability of runs. The experiment infrastructure is **Planned**: no runner, dataset, metric, or evaluator exists today. What exists are the [configuration and experiment contracts](contracts.md#configuration-and-experiment-contracts), which declare conditions, draft declarations in `config/`, and the contracts they build on. Nothing executes a condition. See [overview.md](overview.md#status-terminology) for status terminology.
 
 All experimental data is synthetic. Real police data, confidential institutional information, and personal information from actual criminal investigations are excluded.
 
@@ -30,7 +30,15 @@ Each configuration is an explicit set of conditions. The following are supported
 | Deterministic versus LLM-based orchestration | The orchestration strategy is varied. See [orchestration.md](orchestration.md). |
 | Context distribution strategies | The way case context is divided and given to agents is varied. |
 
-These are independent factors. A researcher changes one while holding the others fixed, or varies several in a planned design.
+These are independent factors. A researcher changes one while holding the others fixed, or varies several in a planned design. See [architecture-variants.md](architecture-variants.md).
+
+### Experiment Definitions
+
+An `ExperimentDefinition` lists explicit conditions and comparisons. It expands no matrix and plans no execution.
+
+- **Comparisons are honest about what varies.** A `ComparisonDeclaration` names its `ExperimentalFactor` values. Once its conditions are ready, they must be exactly the ones that differ.
+- **Seeds.** `RepetitionPolicy` lists experiment-level seeds and a positive repetition count. `SeedApplication` states whether a seed is only a run label or is passed unchanged as the inference seed of the report-generation consumers or of all model consumers. No per-consumer seed is derived, and a consumer in scope may not also state its own seed.
+- **Datasets** are identifiers of synthetic data. No dataset exists.
 
 ### Named Benchmark Experiments
 
@@ -42,6 +50,31 @@ These are independent factors. A researcher changes one while holding the others
 
 Their declarations are drafts; see [configuration.md](configuration.md#preliminary-experimental-configurations).
 
+### Parameter Override Policy
+
+`CompatibilityPolicy.model_overrides` states whether parameters may differ because of the model. Unsupported parameters fail, and silent adjustment cannot be configured.
+
+Three things are distinct:
+
+| Case | Needs |
+|---|---|
+| Roles request different parameters, on one model or several | Nothing beyond stating them |
+| Parameters differ between compared conditions | `INFERENCE_PARAMETERS` declared as a varied factor |
+| Parameters are chosen per model | `model_overrides: true` and a `ParameterSelection` |
+
+**Controlled comparisons** (`model_overrides: false`):
+
+- Corresponding roles (the same agent and section type) keep their requested parameters when their model is substituted. A new agent version does not change the correspondence.
+- Every model assignment of the same roles receives the same parameter sets, so a crossed model-by-temperature design is valid and a setting tied to one model is not.
+- The rule applies among all compared conditions without overrides, also when others in the comparison have them.
+- The coordination model keeps its own explicit parameters.
+
+Illustrative values, not defaults: introduction, development, and conclusion may limit output to 500, 2000, and 500 tokens. Moving all three from one model to another keeps those limits; raising the development limit to 3000 at the same time is rejected.
+
+This is checked between the conditions of a declared comparison, once all are ready. A single condition shows no dependence on the model. Where decompositions differ, no role correspondence is assumed; the differences are declared as factors.
+
+**Model-optimized comparisons** (`model_overrides: true`) are a separate study. Parameters are authorized by the researcher and recorded in `ParameterSelection`: the search method and objective metric identifiers, selection on a validation split with an equal trial budget per model, and values frozen before evaluation on a held-out test split. A different method or objective is a `PARAMETER_POLICY` difference. The assignments carry the final requested values. No metric is defined, and nothing searches or merges parameters.
+
 ### Computational Budget Comparisons
 
 The architecture supports two kinds of comparison:
@@ -49,7 +82,7 @@ The architecture supports two kinds of comparison:
 - **Equivalent computational budget.** Configurations are compared at a matched budget, so that differences are not explained by one configuration using more computation. A budget is expressed through quantities that the execution record captures, such as the number of generations and available token usage.
 - **Natural execution configuration.** Each configuration runs as it naturally would, and its resource consumption is observed and recorded.
 
-The monolithic baseline takes part in both comparisons.
+The monolithic baseline takes part in both comparisons. An equivalent-budget comparison matches the selected dimensions and declares any other configured budget difference as a factor. Budget declarations are described in [computational-budgets.md](computational-budgets.md).
 
 ## Experimental Flow
 
@@ -138,7 +171,7 @@ Each run produces an execution record. The record is the means by which a result
 - **No secrets.** Records contain no credentials, API keys, authentication tokens, or operational secrets.
 - **One-way emission.** Generation components write records. They do not read records back to alter behavior.
 
-The exact record schema is defined in a later work item and is not fixed here. Records will also need the identity and version of the experimental configuration.
+The exact record schema is defined in a later work item and is not fixed here. Records will also need the identity and version of the experiment and its condition, which the experiment contracts provide. Storage of experiment artifacts is not defined.
 
 The [model abstraction contracts](contracts.md#model-abstraction-contracts) already represent, per inference, the requested and effective model identity and parameters, unsupported, adjusted, and unconfirmed conditions, the original output, outcome and finish reason, and token and duration measurements with their provenance and scope. Nothing stores them yet.
 

@@ -1,0 +1,21 @@
+# Draft budget declaration. Not executable: no loader reads this file and no
+# limit is enforced. Keys under `budget` are the fields of BudgetConfiguration.
+# A null limit means "no aggregate limit stated". It does not mean unlimited
+# execution: per-inference, agent execution, coordination and clarification
+# limits still have to be declared by the condition that uses this budget.
+schema_version: 1
+configuration_status: draft
+
+budget:
+  configuration_id: natural_budget
+  version: "0-draft"
+  mode: natural
+  matched_dimensions: []
+  limits:
+    total_inference_calls: null
+    total_input_tokens: null
+    total_output_tokens: null
+  includes_coordination_inferences: true
+  includes_failed_inferences: true
+
+unresolved: []

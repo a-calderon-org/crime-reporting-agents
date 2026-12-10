@@ -1,0 +1,27 @@
+# Draft architecture declaration. Not executable: no loader reads this file.
+# Keys under `architecture` are the fields of ArchitectureConfiguration.
+# `unresolved` lists the open decisions. Any other null or empty value does not
+# apply to this variant. Identifiers are preliminary.
+schema_version: 1
+configuration_status: draft
+
+architecture:
+  configuration_id: monolithic
+  version: "0-draft"
+  variant: monolithic
+  required_section_types: [introduction, development, conclusion]
+  generation:
+    generator_id: monolithic_generator
+    model_assignment: null
+    instructions: null
+  agent_ids: []
+  agent_assignments: []
+  skill_mode: disabled
+  orchestrator: null
+  execution_policy: null
+  context: null
+
+unresolved:
+  - generation.model_assignment
+  - generation.instructions
+  - context
