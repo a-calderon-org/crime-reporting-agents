@@ -1,6 +1,6 @@
 # Central Orchestration
 
-This document describes the central orchestrator and the interchangeable boundary through which orchestration strategies operate. The orchestrator and its strategies are **Planned**: only the contract is scheduled for Phase 02, and no strategy is implemented. See [overview.md](overview.md#status-terminology) for status terminology.
+This document describes the central orchestrator and the interchangeable boundary through which orchestration strategies operate. The orchestration contracts are **Implemented** (Phase 02, work item CRA-31) in `src/contracts/orchestration/` and described in [contracts.md](contracts.md#orchestration-contracts). The orchestrator and its strategies are **Planned**: no strategy is implemented or has been executed, and no experimental result has been produced. See [overview.md](overview.md#status-terminology) for status terminology.
 
 ## Role
 
@@ -16,7 +16,7 @@ The central orchestrator coordinates the generation of one report. It is the onl
 | Clarification handling | Surface open clarification requests and honor the bounded-clarification rule. See [data-flow.md](data-flow.md#bounded-clarification). |
 | Section result collection | Collect the structured section result from each agent. |
 | Failure propagation | Propagate failures in a defined, structured way rather than hiding them. |
-| Trace collection | Emit execution records for every decision and step. |
+| Trace collection | Record every decision and step, and emit events one way through a trace sink. |
 
 The orchestrator does not call providers, process input media, render documents, or read evaluation results.
 
@@ -104,3 +104,39 @@ sequenceDiagram
 - Strategy and assignments come from configuration. See [configuration.md](configuration.md).
 - Evaluation results are never an input. See [experimental-architecture.md](experimental-architecture.md#independent-evaluation-boundary).
 - The state machine, scheduling engine, and execution strategies are not designed here. This document fixes responsibilities and boundaries only.
+
+## Fixed Plans and Execution Failures
+
+- A fixed plan must cover every required section type before execution begins. Agents producing only optional sections need not appear in it.
+- Without a fixed plan, coordination proceeds through incremental decisions.
+- A fixed plan is executed as a prefix, in order. A blocked step stops execution and is never skipped, even under `CONTINUE_INDEPENDENT`. An interrupted valid plan yields `PARTIAL` or `FAILED`.
+- `EXECUTED` dependencies establish that the predecessor ran, not that it succeeded or produced a usable section. `SUCCEEDED` dependencies require `SUCCESS`. `FAIL_FAST` takes precedence over both.
+- Execution failures are recorded in the result. Invalid experimental configurations, such as a plan that cannot produce a required section, are rejected before execution.
+
+## Coordination and Experimental Authority
+
+Experimental configuration fixes the available agents, agent and coordination model assignments, inference parameters, skill assignments, base instructions, context distribution constraints, execution budgets, failure policies, and required section types. These arrive as an explicit `OrchestrationRequest`.
+
+Within that request an orchestrator may only:
+
+- Select authorized agents.
+- Order them within the declared dependencies and ordering constraints.
+- Distribute authorized context.
+
+It does not introduce agents, replace models, change inference parameters, add, remove, substitute, or reorder skills, modify base instructions, widen its context, override budgets, modify configuration, or read evaluation results or research profiles. `validate_orchestration_result` checks declared compliance with these boundaries after the fact; enforcing them while running belongs to the future orchestrator.
+
+## Contract Mapping
+
+| Responsibility | Contract |
+|---|---|
+| Strategy identity | `OrchestrationDescriptor`, `OrchestrationStrategy` |
+| Agent selection and order | `OrchestrationPlan`, `OrchestrationStep`, `OrchestrationDecision`, `AgentDependency`, `OrderingConstraint` |
+| Model and skill assignments | `AgentAssignment` |
+| Context distribution | `ContextDistributionPolicy`, `AgentContextConstraint` |
+| Clarification handling | `ClarificationPolicy` with the domain `ConversationState` and `ClarificationRequest` |
+| Section result collection | `AgentExecutionRecord`, `OrchestrationResult` |
+| Failure propagation | `FailurePropagationPolicy`, `OrchestrationFailure` |
+| Trace collection | `OrchestrationEvent`, `OrchestrationTraceSink` |
+| Common interface | `Orchestrator`, `validate_orchestration_result` |
+
+The execution sequence above remains the target behavior. Report assembly is outside the orchestration contracts: `OrchestrationResult` carries section results, not a `ReportDocument`.
