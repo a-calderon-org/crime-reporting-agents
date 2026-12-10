@@ -216,7 +216,7 @@ class OrchestrationResult:
                 )
 
     def _check_failures(self) -> None:
-        decision_ids = {d.decision_id for d in self.decisions}
+        decisions = {d.decision_id: d for d in self.decisions}
         steps = {d.step_id: d.step for d in self.execute_decisions}
         represented: list[str] = []
         for failure in self.failures:
@@ -234,8 +234,20 @@ class OrchestrationResult:
             step = steps.get(failure.step_id)
             if step is not None and failure.agent_id not in (None, step.agent_id):
                 raise ValueError("failure agent_id does not match its step")
-            if failure.decision_id is not None and failure.decision_id not in decision_ids:
-                raise ValueError(f"failure names the unknown decision {failure.decision_id!r}")
+            if failure.decision_id is not None:
+                decision = decisions.get(failure.decision_id)
+                if decision is None:
+                    raise ValueError(f"failure names the unknown decision {failure.decision_id!r}")
+                if decision.step is not None:
+                    if failure.step_id not in (None, decision.step_id):
+                        raise ValueError("failure step_id does not match its decision")
+                    if failure.agent_id not in (None, decision.agent_id):
+                        raise ValueError("failure agent_id does not match its decision")
+                    if record is not None and (record.step_id, record.agent_id) != (
+                        decision.step_id,
+                        decision.agent_id,
+                    ):
+                        raise ValueError("failure agent request does not match its decision")
             if failure.inference_request_id is not None:
                 response = self.coordination_response(failure.inference_request_id)
                 if response is None:

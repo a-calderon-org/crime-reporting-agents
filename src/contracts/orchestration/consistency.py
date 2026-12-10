@@ -86,6 +86,11 @@ def _check_steps(request: OrchestrationRequest, result: OrchestrationResult) -> 
     if plan is not None:
         if len(steps) > len(plan.steps) or not same(tuple(steps), plan.steps[: len(steps)]):
             raise ValueError("execution decisions must follow a prefix of the fixed plan")
+        # Decisions may form a prefix while executions skip a step; check executions too.
+        executed = [(r.step_id, r.agent_id) for r in result.agent_executions]
+        planned = [(s.step_id, s.agent_id) for s in plan.steps[: len(executed)]]
+        if len(executed) > len(plan.steps) or executed != planned:
+            raise ValueError("agent executions must follow a prefix of the fixed plan")
     for step in steps:
         _check_step(request, step)
 

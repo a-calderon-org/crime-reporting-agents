@@ -324,3 +324,50 @@ def test_failure_step_and_agent_references_must_agree():
     mismatched = replace(agent_failure_for(failed), agent_id="agent_b")
     with pytest.raises(ValueError, match="agent_id does not match"):
         result((failed,), (execute(STEP_A),), outcome=FAILED, failures=(mismatched,))
+
+
+# --- failure-to-decision attribution (P2 regression) --------------------------------
+
+
+def _failed_a_with_pending_b():
+    failed_a = record(STEP_A, outcome=AgentOutcome.FAILED)
+    return failed_a, (execute(STEP_A), execute(STEP_B))
+
+
+@pytest.mark.parametrize(
+    ("make_failure", "message"),
+    [
+        (lambda a: replace(agent_failure_for(a), decision_id="decision-step-b"),
+         "does not match its decision"),
+        (lambda a: replace(agent_failure_for(a), step_id=None, agent_id=None,
+                           decision_id="decision-step-b"),
+         "agent request does not match its decision"),
+        (lambda a: OrchestrationFailure(CATEGORY.EXECUTION_FAILURE, "Synthetic.",
+                                        step_id="step-a", decision_id="decision-step-b"),
+         "step_id does not match its decision"),
+        (lambda a: OrchestrationFailure(CATEGORY.EXECUTION_FAILURE, "Synthetic.",
+                                        agent_id="agent_a", decision_id="decision-step-b"),
+         "agent_id does not match its decision"),
+    ],
+    ids=["agent-failure-names-other-decision", "agent-request-only", "explicit-step",
+         "explicit-agent"],
+)
+def test_failure_must_agree_with_its_execution_decision(make_failure, message):
+    failed_a, decisions = _failed_a_with_pending_b()
+    extra = () if make_failure(failed_a).category is CATEGORY.AGENT_FAILURE else (
+        agent_failure_for(failed_a),)
+    with pytest.raises(ValueError, match=message):
+        result((failed_a,), decisions, outcome=FAILED, failures=(make_failure(failed_a),) + extra)
+
+
+def test_consistent_decision_attribution_is_accepted():
+    failed_a, decisions = _failed_a_with_pending_b()
+    own_decision = replace(agent_failure_for(failed_a), decision_id="decision-step-a")
+    pre_execution_b = OrchestrationFailure(
+        CATEGORY.EXECUTION_FAILURE, "Synthetic: not started.", step_id="step-b",
+        agent_id="agent_b", decision_id="decision-step-b",
+    )
+    built = result((failed_a,), decisions, outcome=FAILED, failures=(own_decision, pre_execution_b))
+    assert built.failures == (own_decision, pre_execution_b)
+    stopped = replace(agent_failure_for(failed_a), decision_id="decision-stop")
+    assert result((failed_a,), (execute(STEP_A), STOP), outcome=FAILED, failures=(stopped,))

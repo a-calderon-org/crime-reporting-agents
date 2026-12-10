@@ -410,3 +410,44 @@ def test_success_requires_every_required_section_type():
     records, decisions = full_run()
     with pytest.raises(ValueError, match="lacks the required section types"):
         check(request(), result(records[:2], decisions[:2]))
+
+
+# --- actual executions follow the fixed-plan prefix (P2 regression) -----------------
+
+STEP_C_AFTER_A = replace(STEP_C, previous_section_ids=("section-a",))
+PLAN_ABC = OrchestrationPlan((STEP_A, STEP_B, STEP_C_AFTER_A))
+
+
+def _blocked(step, decided=True):
+    decision_id = f"decision-{step.step_id}" if decided else None
+    return OrchestrationFailure(CATEGORY.EXECUTION_FAILURE, "Synthetic: not executed.",
+                                step_id=step.step_id, decision_id=decision_id)
+
+
+def test_actual_executions_must_not_skip_a_planned_step():
+    record_a = record(STEP_A)
+    record_c = record(STEP_C_AFTER_A, (record_a.result.section,))
+    skipped = result(
+        (record_a, record_c),
+        (execute(STEP_A), execute(STEP_B), execute(STEP_C_AFTER_A)),
+        outcome=PARTIAL,
+        failures=(_blocked(STEP_B),),
+    )
+    check(request(), skipped)  # dynamic coordination may continue independently
+    with pytest.raises(ValueError, match="agent executions must follow a prefix of the fixed plan"):
+        check(request(initial_plan=PLAN_ABC), skipped)
+
+
+@pytest.mark.parametrize("decided, executed", [(3, 3), (2, 1), (1, 1), (1, 0)])
+def test_valid_fixed_plan_prefixes_are_accepted(decided, executed):
+    record_a = record(STEP_A)
+    records = (record_a, record(STEP_B), record(STEP_C_AFTER_A, (record_a.result.section,)))
+    steps = PLAN_ABC.steps
+    failures = tuple(_blocked(step) for step in steps[executed:decided])
+    if decided == executed < 3:  # interrupted before the next step was decided
+        failures += (_blocked(steps[executed], decided=False),)
+    outcome = (OrchestrationOutcome.SUCCESS if executed == 3
+               else PARTIAL if executed else OrchestrationOutcome.FAILED)
+    run = result(records[:executed], tuple(execute(s) for s in steps[:decided]),
+                 outcome=outcome, failures=failures)
+    check(request(initial_plan=PLAN_ABC), run)
