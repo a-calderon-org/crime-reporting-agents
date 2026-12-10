@@ -48,7 +48,7 @@ The components operate within a **single Python process** and call one another t
 |---|---|---|---|
 | 1 | Multimodal input layer | Turns text, audio, forms, and documents into input artifacts | Input artifact contract implemented; later phases (processing) |
 | 2 | Conversation state and case context | Holds the consolidated case information and the state of the interaction | Domain contracts implemented; later phases (behavior) |
-| 3 | Central orchestrator | Coordinates agent execution for one report | Planned: Phase 02 (contracts), later phases (strategies) |
+| 3 | Central orchestrator | Coordinates agent execution for one report | Orchestration contracts implemented; later phases (orchestrator and strategies) |
 | 4 | Introduction Agent | Produces the introductory section | Agent contract implemented; later phases (agent) |
 | 5 | Development Agent | Produces the main narrative section | Agent contract implemented; later phases (agent) |
 | 6 | Conclusion Agent | Produces the closing section | Agent contract implemented; later phases (agent) |
@@ -114,7 +114,7 @@ The dotted arrows are one-way emissions: a component hands records to the trace 
 
 ## Current Implementation Status
 
-The repository contains a minimal foundation and the domain, model abstraction, agent, and skill contracts. It contains no part of the architecture above that can be run as a multi-agent system.
+The repository contains a minimal foundation and the domain, model abstraction, agent, skill, and orchestration contracts. It contains no part of the architecture above that can be run as a multi-agent system.
 
 | Item | Status | Notes |
 |---|---|---|
@@ -129,6 +129,8 @@ The repository contains a minimal foundation and the domain, model abstraction, 
 | `src/contracts/skills/` | Implemented | Declarative skill identity, inputs, definitions, and the `SkillRegistry` protocol. No registry or skill exists. See [contracts.md](contracts.md#agent-and-skill-contracts). |
 | `src/contracts/agents/` | Implemented | Agent descriptors, assigned context, requests, results, failures, request-to-result validation, and the `Agent` protocol. No agent exists. |
 | `tests/contracts/agents/`, `tests/contracts/skills/` | Implemented | Contract tests using synthetic data and test-only implementations. Run locally; not part of continuous integration. |
+| `src/contracts/orchestration/` | Implemented | Strategy-neutral orchestration contracts, request-to-result validation, and the `Orchestrator` and `OrchestrationTraceSink` protocols. No orchestrator or strategy exists, and none has been executed. See [contracts.md](contracts.md#orchestration-contracts). |
+| `tests/contracts/orchestration/` | Implemented | Contract tests using synthetic data and test-only implementations. Run locally; not part of continuous integration. |
 | `config/experiments/` | Draft declarations | Three preliminary experiment configurations. Nothing loads or executes them. See [configuration.md](configuration.md#preliminary-experimental-configurations). |
 | `.github/workflows/ci.yml` | Implemented | Static validation only. |
 | Architectural documentation | Implemented (this directory) | Describes the target architecture. It is documentation, not code. |

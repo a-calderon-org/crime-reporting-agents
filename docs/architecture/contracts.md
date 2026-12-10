@@ -1,8 +1,8 @@
 # Conceptual Contracts
 
-This document describes the contracts through which components interact and the responsibilities each contract carries. The domain contracts (`src/domain/`), the model abstraction contracts (`src/contracts/models/`), and the agent and skill contracts (`src/contracts/agents/`, `src/contracts/skills/`) are implemented and are described as built. Every other contract below is conceptual: no Python classes exist for it, and its names and fields are not final. Contracts are defined and tested in Phase 02; see [overview.md](overview.md#status-terminology) for status terminology.
+This document describes the contracts through which components interact and the responsibilities each contract carries. The domain contracts (`src/domain/`), the model abstraction contracts (`src/contracts/models/`), the agent and skill contracts (`src/contracts/agents/`, `src/contracts/skills/`), and the orchestration contracts (`src/contracts/orchestration/`) are implemented and are described as built. Every other contract below is conceptual: no Python classes exist for it, and its names and fields are not final. Contracts are defined and tested in Phase 02; see [overview.md](overview.md#status-terminology) for status terminology.
 
-Domain, model, agent, and skill contract names (for example `CaseFact` or `AgentRequest`) are the names of the implemented classes. Identifiers of other contracts written in code font are **provisional contract names**: they fix vocabulary for the documentation and may change when those contracts are implemented.
+Domain, model, agent, skill, and orchestration contract names (for example `CaseFact`, `AgentRequest`, or `OrchestrationRequest`) are the names of the implemented classes. Identifiers of other contracts written in code font are **provisional contract names**: they fix vocabulary for the documentation and may change when those contracts are implemented.
 
 ## Contract Principles
 
@@ -336,7 +336,7 @@ The front matter and the instruction body together correspond to `SkillDefinitio
 - A required skill input is not a mandatory report field. Missing or contradictory information is never invented.
 - Instructions are data, preserved exactly. Structural validation does not show that instruction content is safe.
 - A registry returns exactly the requested version or raises `SkillLookupError`, which carries the reference. It never substitutes another skill or version.
-- `SkillLookupError` represents a lookup failure before execution: an `AgentRequest` carries resolved definitions, so a skill that cannot be resolved never reaches an agent. Handling it will belong to orchestration, which is not implemented.
+- `SkillLookupError` represents a lookup failure before execution: an `AgentRequest` carries resolved definitions, so a skill that cannot be resolved never reaches an agent. The orchestration contracts represent it as a `SKILL_LOOKUP_FAILURE`; no orchestrator handles it yet.
 
 ### Agent Contracts
 
@@ -409,11 +409,199 @@ The tests use synthetic data and test-only implementations. From the repository 
 python -m pytest tests/contracts/agents tests/contracts/skills
 ```
 
-## Orchestration Contract
+## Orchestration Contracts
 
-Status: **Planned: Phase 02**.
+Status: **Implemented** (Phase 02, work item CRA-31) in `src/contracts/orchestration/`. They are frozen dataclasses, string-valued enumerations, and `typing.Protocol` interfaces using only the Python standard library and the public domain, model, agent, and skill contracts. No existing contract package depends on them. No orchestrator, strategy, scheduler, or state machine is implemented, no coordination prompt is built, and no model is called. Neither strategy has been executed, and no experimental result has been produced.
 
-A strategy-neutral contract that a deterministic orchestrator and an LLM-based orchestrator can both satisfy. It covers explicit agent selection and execution order, model and skill assignments, context distribution, clarification handling, section result collection, failure propagation, and trace collection. See [orchestration.md](orchestration.md).
+```text
+orchestration contracts ──┬──> agent contracts
+                          ├──> skill contracts
+                          ├──> model contracts
+                          └──> domain contracts
+```
+
+| Contract | Module | Fields |
+|---|---|---|
+| `OrchestrationDescriptor` | `descriptor.py` | `orchestrator_id`, `version`, `strategy: OrchestrationStrategy`, `model_assignment` |
+| `AgentAssignment` | `assignments.py` | `agent: AgentDescriptor`, `model_assignment: ModelAssignment`, `skills`, `instructions` |
+| `AgentContextConstraint` | `policies.py` | `agent_id`, `fact_ids`, `fact_projection: FactProjection`, `previous_section_sources` |
+| `ContextDistributionPolicy` | `policies.py` | `constraints` |
+| `AgentDependency` | `policies.py` | `agent_id`, `predecessor_id`, `condition: DependencyCondition` |
+| `OrderingConstraint` | `policies.py` | `before_agent_id`, `after_agent_id` |
+| `OrchestrationPolicy` | `policies.py` | `max_agent_executions`, `max_coordination_inferences`, `clarification_policy`, `failure_policy`, `dependencies`, `ordering_constraints` |
+| `OrchestrationStep` | `planning.py` | `step_id`, `agent_id`, `fact_ids`, `previous_section_ids` |
+| `OrchestrationPlan` | `planning.py` | `steps` |
+| `OrchestrationRequest` | `requests.py` | `run_id`, `orchestrator`, `case_context`, `conversation_state`, `agent_assignments`, `context_policy`, `execution_policy`, `initial_plan`, `required_section_types`, `language` |
+| `AgentExecutionRecord` | `executions.py` | `step_id`, `request: AgentRequest`, `result: AgentResult` |
+| `OrchestrationDecision` | `decisions.py` | `decision_id`, `decision_type: DecisionType`, `step`, `clarification_request_ids`, `inference_request_id`, `reason` |
+| `OrchestrationFailure` | `failures.py` | `category`, `description`, `step_id`, `agent_id`, `agent_request_id`, `decision_id`, `inference_request_id`, `skill`, `agent_failure`, `inference_failure` |
+| `OrchestrationResult` | `results.py` | `run_id`, `orchestrator_id`, `orchestrator_version`, `outcome`, `decisions`, `agent_executions`, `coordination_responses`, `clarification_requests`, `failures` |
+| `OrchestrationEvent` | `trace.py` | `event_id`, `run_id`, `category`, `decision`, `execution`, `clarification_requests`, `failure`, `outcome` |
+| `OrchestrationTraceSink` | `trace.py` | `emit(event) -> None` |
+| `validate_orchestration_result` | `consistency.py` | Request-to-result structural validation |
+| `Orchestrator` | `orchestrator.py` | `execute(request) -> OrchestrationResult` |
+
+| Enumeration | Members |
+|---|---|
+| `OrchestrationStrategy` | `DETERMINISTIC`, `LLM_BASED` |
+| `FactProjection` | `FIXED`, `SUBSET` |
+| `DependencyCondition` | `EXECUTED`, `SUCCEEDED` |
+| `ClarificationPolicy` | `WAIT_FOR_CLARIFICATION`, `PROCEED_WITH_UNRESOLVED_FACTS` |
+| `FailurePropagationPolicy` | `FAIL_FAST`, `CONTINUE_INDEPENDENT` |
+| `DecisionType` | `EXECUTE_AGENT`, `REQUEST_CLARIFICATION`, `STOP` |
+| `OrchestrationFailureCategory` | `AGENT_FAILURE`, `SKILL_LOOKUP_FAILURE`, `MODEL_FAILURE`, `INVALID_DECISION`, `BUDGET_EXCEEDED`, `EXECUTION_FAILURE`, `UNKNOWN` |
+| `OrchestrationOutcome` | `SUCCESS`, `PARTIAL`, `FAILED`, `CLARIFICATION_REQUIRED` |
+| `OrchestrationEventCategory` | `DECISION`, `AGENT_EXECUTION`, `CLARIFICATION_REQUIRED`, `FAILURE`, `COMPLETION` |
+
+Structural validation follows the [domain conventions](#structural-validation). Budgets are strict integers; booleans are rejected. No constructor generates identifiers, timestamps, versions, or experimental defaults.
+
+### Strategy-Neutral Interface
+
+`Orchestrator` is one synchronous, structurally typed interface. Deterministic and LLM-based strategies use the same `OrchestrationRequest` and `OrchestrationResult`, no inheritance is required, and neither strategy is mandatory or permanent. An implementation receives model access and a trace sink when constructed, not through the request.
+
+`OrchestrationDescriptor` identifies the strategy and its authorized inference conditions:
+
+- `DETERMINISTIC` carries no coordination model assignment and requires `max_coordination_inferences == 0`.
+- `LLM_BASED` requires a coordination `ModelAssignment` whose `consumer_id` equals `orchestrator_id`, and a positive coordination budget.
+- No provider is selected and no model is discovered or assigned automatically.
+
+### Coordination and Experimental Authority
+
+The request carries every experimental condition explicitly; there is no hidden configuration, shared mutable state, registry, filesystem, or environment access. An orchestrator may select authorized agents, order them within the policies, and distribute authorized context. It may not introduce agents, replace models or parameters, change skills or their order, modify instructions, widen context, override budgets, or read evaluation results or research profiles. Validation checks declared compliance only; runtime enforcement belongs to the future orchestrator. See [orchestration.md](orchestration.md#coordination-and-experimental-authority).
+
+### Agent Assignments
+
+`AgentAssignment` names an available agent and its authorized conditions, not an executed request. The model assignment's `consumer_id` equals the agent identifier. Skills keep their identities, versions, definitions, and order; one version per skill, and `skills=()` is allowed. Base instructions are non-blank and preserved exactly. Assignments sharing a model express single-model configurations; different models express multi-model ones.
+
+An `OrchestrationRequest` requires at least one assignment, unique agent identifiers, and an `orchestrator_id` distinct from every agent identifier. Every required section type, non-empty and unique, must be the section type of an authorized agent.
+
+### Plans and Decisions
+
+An `OrchestrationStep` states exactly what one execution receives: an agent, ordered fact identifiers, and ordered previous section identifiers. An `OrchestrationPlan` is a non-empty ordered sequence with unique step and agent identifiers. A request may carry a fixed plan; it must conform to the assignments, context constraints, dependencies, ordering constraints, and execution limit. Before execution begins, the section types of its planned agents, taken from their authorized `AgentDescriptor`, must together cover every required section type; otherwise the request is rejected with the missing types. Agents producing only optional sections may be omitted or included, and any authorized agent producing a required section type may provide it. Nothing adds steps or changes the required section types.
+
+A fixed plan is binding. The executed steps must be a prefix of the plan, unchanged and in order. A step that cannot execute because a dependency or another constraint is unsatisfied stops execution; it is never skipped, under either failure propagation policy. A valid plan interrupted in this way yields `PARTIAL` or `FAILED` with its completed executions and failures. Such an execution failure is distinct from an invalid configuration, which is rejected when the request is constructed.
+
+A strategy may also operate without a plan (`initial_plan=None`) by recording incremental decisions. Dynamic coordination may select other authorized agents that the policies permit; it may still fail to produce every required section, and only `SUCCESS` requires them all. Nothing generates or revises plans.
+
+`OrchestrationDecision` records each observable coordination decision in chronological order:
+
+| Type | Step | Clarification request identifiers |
+|---|---|---|
+| `EXECUTE_AGENT` | Required | Not allowed |
+| `REQUEST_CLARIFICATION` | Not allowed | At least one existing, outstanding open request |
+| `STOP` | Not allowed | Not allowed |
+
+`inference_request_id` names the coordination response a decision rests on; several decisions may share one. It never names an agent inference. `reason` is an optional concise operational note; private model chain-of-thought is neither requested nor stored. Rejected model proposals stay visible as a preserved `ModelResponse` and an `INVALID_DECISION` failure, never as an authorized step. Nothing parses or executes decisions.
+
+### Context Distribution and Provenance
+
+`ContextDistributionPolicy` holds exactly one `AgentContextConstraint` per authorized agent. Fact distribution is separate from access to earlier sections:
+
+| Distribution | Representation |
+|---|---|
+| Full | Every case fact authorized, `FIXED` |
+| Selective | A selection authorized, `FIXED` (exactly that selection) or `SUBSET` (any subset in the authorized order) |
+| Sequential | Authorized facts plus `previous_section_sources`: agents whose earlier sections may be supplied |
+
+An empty `previous_section_sources` means that no earlier section may be supplied; an agent is never its own source. Every authorized fact belongs to the `CaseContext`, and every source is an authorized agent.
+
+Validation of each execution requires the original case identity, context revision, and report type, and compares every assigned `CaseFact` with the original in full: key, status, observations, evidence status, provenance, and structured values, with booleans kept distinct from numbers at any depth. Matching identifiers alone are insufficient. Every previous section must be identical in content to a section produced by an earlier execution of an authorized source; self, future, unknown, and modified references are rejected. No raw audio, document, or `InputArtifact` collection reaches an agent.
+
+Earlier sections are generated narrative, not verified source information. They can reveal information beyond an agent's assigned facts, which context distribution experiments must account for. Nothing selects facts semantically, projects context, or builds prompts.
+
+### Clarification Boundaries
+
+The domain `CaseContext`, `ConversationState`, and `ClarificationRequest` are reused. A supplied conversation state must belong to the same case and context revision, and its clarification fact and artifact references must resolve in the `CaseContext`. A request without a conversation state is explicitly non-interactive; no clarification history is inferred from its absence.
+
+- `WAIT_FOR_CLARIFICATION`: open requests block generation. The result is `CLARIFICATION_REQUIRED` with exactly those open requests, no agent execution, and no failure. No coordination inference is required.
+- `PROCEED_WITH_UNRESOLVED_FACTS`: generation may proceed. Unresolved facts reach agents unchanged, and the open requests remain visible in the result. `CLARIFICATION_REQUIRED` is not a valid outcome under this policy.
+
+In every outcome `clarification_requests` equals the open requests of the supplied state, unchanged. No answer is fabricated, no request is closed or created, and no conversation stage changes. An orchestration result does not establish that the conversation is completed. Question generation, answers, clarification limits, and stage transitions belong to the conversational component (CRA-32 and later phases).
+
+### Execution Policies and Dependencies
+
+`OrchestrationPolicy` states:
+
+- `max_agent_executions`: positive; counts agent executions, each agent at most once. It is neither an inference-call nor a token budget, because one execution may involve several inference responses.
+- `max_coordination_inferences`: non-negative; counts coordination model responses, successful or not, separately from agent inference responses.
+- `dependencies`: `EXECUTED` requires the predecessor to have executed earlier with any outcome. It establishes execution only, not success, a usable or complete section, or factual correctness. `SUCCEEDED` requires an earlier `SUCCESS`, so `PARTIAL` and `FAILED` do not satisfy it.
+- `ordering_constraints`: when both agents execute, the first executes earlier. Neither is required to execute.
+
+Self-dependencies, duplicates, and cycles through dependencies and orderings are rejected; the request rejects unknown agents. There is no implicit unlimited value, no retry, and no recovery. Matched-budget definitions, aggregate token limits, and experiment configuration resolution belong to later work. Nothing enforces budgets at run time, schedules, or estimates cost.
+
+### Failure Propagation
+
+| Policy | After a `PARTIAL` or `FAILED` agent result |
+|---|---|
+| `FAIL_FAST` | No further agent execution. |
+| `CONTINUE_INDEPENDENT` | Other authorized agents may execute only while their declared dependencies remain satisfied. |
+
+`FAIL_FAST` takes precedence over dependency satisfaction: an `EXECUTED` dependency does not permit continuation after a `PARTIAL` or `FAILED` result. Under `CONTINUE_INDEPENDENT`, an agent with an `EXECUTED` dependency may follow a failed predecessor when every other constraint holds; a `SUCCEEDED` dependency remains unsatisfied. `CONTINUE_INDEPENDENT` never permits skipping a step of a fixed plan.
+
+Under both policies no agent runs without its required predecessor, no missing section is substituted, partial sections never count as successful predecessors, no failed agent is repeated, and no assignment changes. A continuation policy is not a retry or correction policy.
+
+`OrchestrationFailure` reuses `AgentFailure` and `InferenceFailure` and keeps them unchanged. Each reference has one explicit scope:
+
+| Reference | Must resolve to |
+|---|---|
+| `step_id` | A step of a recorded decision or of the fixed plan |
+| `agent_id` | An authorized agent, consistent with the step and agent request |
+| `agent_request_id` | The `AgentRequest` of a recorded execution |
+| `decision_id` | A recorded decision |
+| `inference_request_id` | A preserved coordination response, never an agent inference |
+
+| Category | Requirements |
+|---|---|
+| `AGENT_FAILURE` | `agent_request_id` and `agent_failure`, equal to the failure of that agent result. Every agent failure is represented exactly once. |
+| `SKILL_LOOKUP_FAILURE` | `agent_id` and `skill`, an exact assigned skill version; no agent request, since an unresolved skill never reaches an agent. |
+| `MODEL_FAILURE` | `inference_failure`. With `inference_request_id`, the coordination response is unsuccessful and carries the same failure; without one (for example a capability lookup), no response exists. |
+| Other categories | Optional references; they may name successful coordination responses. |
+
+Genuine pre-execution failures need no evidence that does not exist. No exception object, raw provider payload, or operational secret is kept; descriptions visibly embedding credentials are rejected. This is not a cross-component error framework, which belongs to the [execution trace and error contracts](#execution-trace-and-error-contracts).
+
+### Results and Outcomes
+
+`AgentExecutionRecord` pairs a complete `AgentRequest` with its `AgentResult` and applies `validate_agent_result`. Model responses, metrics, and effective conditions stay in the agent result and are not duplicated.
+
+`OrchestrationResult` derives usable sections from `SUCCESS` and `PARTIAL` agent results in execution order (`sections`); narrative is not stored a second time. No `ReportDocument` is built, and execution order is not report presentation order.
+
+| Outcome | Requirements |
+|---|---|
+| `SUCCESS` | At least one execution, all `SUCCESS`; every required section type produced; a fixed plan completed; no failure; no unsuccessful coordination response; coordination evidence for every executed LLM-based decision. |
+| `PARTIAL` | At least one usable section and at least one failure. Completed and incomplete usable sections and all failures are kept. |
+| `FAILED` | No usable section and at least one failure. Inference evidence may be kept. |
+| `CLARIFICATION_REQUIRED` | At least one open request; no execution, execution decision, or failure. |
+
+Across the run, decision, step, agent, agent request, section, and clarification request identifiers are unique, and inference request identifiers are unique across coordination and agent responses. Every execution corresponds to an `EXECUTE_AGENT` decision with the same step, in decision order. An execution decision without an execution must be explained by a failure naming its step or decision.
+
+### Coordination Inference Attribution
+
+Coordination responses are kept in `coordination_responses`, separate from agent inference responses inside agent results. Deterministic results have no coordination evidence. For LLM-based results, every executed decision names a preserved successful coordination response, every response records the assigned coordination model and requested parameters, and unsuccessful responses count toward the coordination budget. Differences between requested and effective conditions are not rejected; they stay visible for later compatibility decisions.
+
+### Trace Emission
+
+`OrchestrationTraceSink.emit(event)` is a one-way interface: it returns nothing and offers no read-back or evaluation feedback. `OrchestrationEvent` carries a caller-supplied identifier, the run identifier, a category, and exactly the typed information of that category: a decision, an execution record of the same run, open clarification requests, a failure, or the final outcome. No timestamp, measurement, or arbitrary payload is generated. Nothing persists, logs, or stores events, and no operational emitter exists. The complete execution trace schema and the cross-component error representation belong to the [execution trace and error contracts](#execution-trace-and-error-contracts) (CRA-34).
+
+### Request-to-Result Validation
+
+`validate_orchestration_result(request, result)` raises `ValueError` unless:
+
+- Run identity, orchestrator identity and version, and strategy conditions match.
+- Every execution uses an authorized agent with the exact assigned descriptor, model assignment and requested parameters, skills in order, base instructions, output language, and run identity.
+- Context integrity holds as described above, and fact selections satisfy the context policy.
+- The fixed plan, dependencies, ordering constraints, failure propagation policy, and execution and coordination budgets are respected.
+- Failure references resolve to actual evidence within their scopes.
+- Outcome, clarification, and required section rules hold.
+
+Comparisons keep booleans distinct from numbers at any depth. Passing does not show that every call was recorded, that coordination decisions were semantically appropriate, or that narrative is faithful to its sources. It is not evaluation and corrects nothing.
+
+### Running the Orchestration Contract Tests
+
+The tests use synthetic data and test-only stand-ins; their inference responses are synthetic fixtures, not model executions. From the repository root:
+
+```bash
+python -m pytest tests/contracts/orchestration
+```
 
 ## Conversation and Input Contracts
 
@@ -442,6 +630,8 @@ An execution record describes one run. Its content is listed in [experimental-ar
 - Unavailable measurements are explicitly represented as unavailable.
 - Records contain no credentials, API keys, authentication tokens, or other operational secrets.
 - Errors share one structured form that identifies where a failure originated: input, model, agent, skill, orchestration, assembly, or export.
+
+The orchestration contracts already provide a minimal one-way `OrchestrationTraceSink` and a narrowly scoped `OrchestrationFailure`. They do not define the complete record schema or the shared error form.
 
 ## Report Structure and Export Contracts
 
