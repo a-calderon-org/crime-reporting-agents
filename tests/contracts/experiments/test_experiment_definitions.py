@@ -36,6 +36,8 @@ from src.contracts.configuration import (
     BudgetComparisonMode,
     ConfigurationStatus,
     ContextConfiguration,
+    FactAccess,
+    ResourceDimension,
     SkillMode,
 )
 from src.contracts.experiments import (
@@ -45,6 +47,7 @@ from src.contracts.experiments import (
 )
 from src.contracts.inputs import LanguagePolicy
 from src.contracts.models import InferenceParameters
+from src.contracts.orchestration import FactProjection
 
 DRAFT = ConfigurationStatus.DRAFT
 EQUIVALENT = BudgetComparisonMode.EQUIVALENT
@@ -438,6 +441,132 @@ def test_the_kind_of_budget_can_itself_be_varied():
     conditions = (condition(), variant(budget=natural_budget()))
     declared = compare(FACTOR.COMPUTATIONAL_BUDGET, budget_mode=None)
     experiment(*conditions, comparisons=(declared,))
+
+
+def unset_mode(first_budget, second_budget, *factors, second=None, status=None):
+    """Two conditions compared without stating a budget mode."""
+    status = status or ConfigurationStatus.READY
+    return experiment(
+        condition(budget=first_budget, configuration_status=status),
+        variant(
+            budget=second_budget,
+            architecture=second or multi_agent(),
+            configuration_status=status,
+        ),
+        configuration_status=status,
+        comparisons=(compare(*factors, budget_mode=None),),
+    )
+
+
+def other_budget(**changes):
+    return equivalent_budget(configuration_id="other", **changes)
+
+
+@pytest.mark.parametrize(
+    "factor", [BUDGET, FACTOR.SKILLS], ids=["budget_declared", "budget_not_declared"]
+)
+def test_an_unset_budget_mode_still_rejects_different_matched_limits(factor):
+    mismatched = other_budget(limits=limits(output_tokens=999))
+    with pytest.raises(ValueError, match="matched limit total_output_tokens"):
+        unset_mode(equivalent_budget(), mismatched, factor)
+
+
+def test_an_unset_budget_mode_still_rejects_different_matched_dimensions():
+    calls = other_budget(
+        matched_dimensions=(ResourceDimension.TOTAL_INFERENCE_CALLS,), limits=limits(calls=3)
+    )
+    with pytest.raises(ValueError, match="different matched dimensions"):
+        unset_mode(equivalent_budget(), calls, BUDGET)
+
+
+def test_an_unset_budget_mode_accepts_matched_equivalent_budgets():
+    unset_mode(equivalent_budget(), other_budget(), FACTOR.MODEL_ASSIGNMENT, second=model_b())
+    unset_mode(equivalent_budget(limits=SMALL), other_budget(limits=LARGE), BUDGET)
+
+
+def test_an_unset_budget_mode_accepts_a_mixed_comparison():
+    native = natural_budget(limits=limits(output_tokens=999))
+    unset_mode(equivalent_budget(), native, BUDGET)
+
+
+def test_an_unset_budget_mode_leaves_an_incomplete_draft_budget_open():
+    undecided = other_budget(matched_dimensions=(), limits=limits(output_tokens=999))
+    unset_mode(equivalent_budget(), undecided, BUDGET, status=DRAFT)
+
+
+# --- fact keys in context comparisons -------------------------------------------------
+
+KEYS = ("location", "time")
+CONTEXT = FACTOR.CONTEXT_DISTRIBUTION
+
+
+def keyed(configuration_id, keys=KEYS, model=MODEL_A, **development):
+    """Agents selecting facts by key; ``development`` changes that agent's rule only."""
+    rules = []
+    for agent_id in AGENTS:
+        values = {"fact_access": FactAccess.SELECTED_KEYS, "fact_keys": keys}
+        if agent_id == "development":
+            values.update(development)
+        rules.append(rule(agent_id, **values))
+    return multi_agent(
+        configuration_id=configuration_id,
+        agent_assignments=assignments(model, model, model),
+        context=ContextConfiguration(tuple(rules)),
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"keys": KEYS[::-1]}, {"fact_keys": KEYS[::-1]}],
+    ids=["every_consumer", "one_consumer"],
+)
+def test_reordered_fact_keys_are_not_a_context_difference(changes):
+    conditions = (
+        condition(architecture=keyed("ordered")),
+        variant(architecture=keyed("reordered", **changes)),
+    )
+    assert differing_factors(conditions) == frozenset()
+
+
+def test_a_model_substitution_may_list_the_same_fact_keys_in_another_order():
+    experiment(
+        condition(architecture=keyed("a")),
+        variant(architecture=keyed("c", KEYS[::-1], MODEL_C)),
+        comparisons=(compare(FACTOR.MODEL_ASSIGNMENT),),
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"fact_keys": KEYS + ("vehicle",)},
+        {"fact_keys": KEYS[:1]},
+        {"fact_keys": ("location", "vehicle")},
+        {"fact_access": FactAccess.ALL_FACTS, "fact_keys": ()},
+        {"fact_projection": FactProjection.SUBSET},
+        {"previous_section_sources": ("introduction",)},
+    ],
+    ids=["added", "removed", "replaced", "access_mode", "projection", "previous_sections"],
+)
+def test_changes_in_authorized_context_remain_a_difference(changes):
+    conditions = (
+        condition(architecture=keyed("base")),
+        variant(architecture=keyed("changed", **changes)),
+    )
+    assert differing_factors(conditions) == {CONTEXT}
+
+
+def test_fact_keys_moved_between_consumers_remain_a_difference():
+    first = keyed("first", ("location",), fact_keys=("time",))
+    second = keyed("second", ("time",), fact_keys=("location",))
+    conditions = (condition(architecture=first), variant(architecture=second))
+    assert differing_factors(conditions) == {CONTEXT}
+
+
+def test_comparing_does_not_reorder_the_configured_fact_keys():
+    reordered = keyed("reordered", KEYS[::-1])
+    differing_factors((condition(architecture=keyed("a")), variant(architecture=reordered)))
+    assert [item.fact_keys for item in reordered.context.rules] == [KEYS[::-1]] * 3
 
 
 def test_comparisons_need_two_conditions_and_a_factor():

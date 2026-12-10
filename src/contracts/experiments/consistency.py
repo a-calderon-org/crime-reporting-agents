@@ -112,7 +112,8 @@ def _context(condition: ExperimentCondition) -> object:
                 rule.consumer_id,
                 (
                     rule.fact_access,
-                    rule.fact_keys,
+                    # Authorization is by membership; the stored order is not changed.
+                    tuple(sorted(rule.fact_keys)),
                     rule.fact_projection,
                     tuple(sorted(rule.previous_section_sources)),
                 ),
@@ -198,10 +199,11 @@ def validate_comparison(
     """Check one comparison against the conditions it names.
 
     Budget kinds, matched limits and search budgets are always checked on what
-    is stated. Once every named condition is ``READY``, the declared factors
-    must be exactly the differing ones, and among the conditions without
-    authorized model overrides the parameters of a role must not depend on the
-    model.
+    is stated. Budgets are matched whenever every named condition declares an
+    equivalent budget, whether or not ``budget_mode`` says so. Once every named
+    condition is ``READY``, the declared factors must be exactly the differing
+    ones, and among the conditions without authorized model overrides the
+    parameters of a role must not depend on the model.
     """
     require_instance(comparison, ComparisonDeclaration, "comparison")
     items = freeze_instances(conditions, ExperimentCondition, "conditions")
@@ -235,12 +237,14 @@ def _check_budgets(
     comparison: ComparisonDeclaration, conditions: list[ExperimentCondition]
 ) -> None:
     mode = comparison.budget_mode
-    if mode is None:
-        return
     budgets = [item.budget for item in conditions if item.budget is not None]
-    if any(budget.mode is not mode for budget in budgets):
+    if mode is not None and any(budget.mode is not mode for budget in budgets):
         raise ValueError(f"every budget in this comparison must be {mode.value}")
-    if mode is BudgetComparisonMode.EQUIVALENT:
+    all_equivalent = all(
+        item.budget is not None and item.budget.mode is BudgetComparisonMode.EQUIVALENT
+        for item in conditions
+    )
+    if mode is BudgetComparisonMode.EQUIVALENT or all_equivalent:
         validate_equivalent_budgets(budgets)
 
 
