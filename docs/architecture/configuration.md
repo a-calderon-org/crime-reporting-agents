@@ -13,28 +13,35 @@ The two are physically separate directories at the repository root. Nothing in `
 
 ## `config/` — Operational Configuration
 
-**Implemented today:** `config/models.yaml`, an initial list of models. It is not the final experimental selection. It is read by `src/utils.py`, which is unchanged by this work.
+**Implemented today:** `config/models.yaml`, an initial list of models. It is not the final experimental selection. It is read by `src/utils.py`.
 
-`config/experiments/` holds [preliminary experimental configurations](#preliminary-experimental-configurations), which nothing reads.
+| Location | Content | Read by |
+|---|---|---|
+| `config/models.yaml` | Initial model list | `src/utils.py` |
+| `config/experiments/` | [Preliminary experimental configurations](#preliminary-experimental-configurations) | Nothing |
+| `config/architectures/` | Draft declaration of each [architecture variant](architecture-variants.md) | Nothing |
+| `config/budgets/` | Draft [equivalent and natural budgets](computational-budgets.md) | Nothing |
 
-**Planned:** the operational configuration is expected to define, in later work:
+The [configuration and experiment contracts](contracts.md#configuration-and-experiment-contracts) define the structure of operational configuration:
 
-| Area | Content |
+| Area | Contract |
 |---|---|
-| Available models | The models that can be used. |
-| Agent-model assignments | Which model serves each agent, including single-model and multi-model arrangements. |
-| Inference parameters | Requested parameters for each assignment. |
-| Skill assignments | Which skills each agent receives. |
-| Orchestration strategies | Which strategy coordinates generation. |
-| Language configuration | Input and report languages. |
+| Available models | `ModelCatalog` |
+| Model assignments and inference parameters | `ModelAssignment` per consumer |
+| Skill assignments | `AgentAssignment.skills` with `SkillMode` |
+| Architecture variant, orchestration, context | `ArchitectureConfiguration` |
+| Computational budget | `BudgetConfiguration` |
+| Languages and clarification | `ConversationConditions` |
+| Parameter compatibility and overrides | `CompatibilityPolicy` |
 
-Configuration contracts are scheduled for Phase 02. No loader beyond `src/utils.py` exists, and no schema is fixed here.
+The contracts are constructed in Python. No loader reads declarative files into them, and no reference resolution, inheritance, or parameter merging exists.
 
 ### Properties
 
 - **Explicit.** Every condition of a run is set by configuration. See [experimental-architecture.md](experimental-architecture.md#explicit-configurability).
 - **Free of secrets in records.** Credentials a provider needs are supplied through the environment or local, ignored configuration and never appear in execution records. The repository's ignore rules already exclude local overrides and credential files.
-- **Independent of profiles.** Configuration contracts do not depend on research profiles.
+- **Independent of profiles.** Configuration and experiment contracts do not import, read, or resolve research profiles.
+- **Versioned and immutable.** Changing a condition means declaring a new version.
 
 ### Preliminary Experimental Configurations
 
@@ -48,9 +55,11 @@ Status: **Draft declarations**. Each file declares `schema_version: 1` and `conf
 
 All three declare that unsupported parameters fail and that silent adjustments are prohibited.
 
-A syntactically valid file is **not** an executable experimental condition. The numeric values are candidates pending a pilot study. Still unresolved: final model selection and revisions, output-token budgets, seed sets and repetition counts, temperature candidates, the optimization objective metric and trial budget, selected parameters, dataset identities and split definitions, and architecture variants.
+A syntactically valid file is **not** an executable experimental condition. The numeric values are candidates pending a pilot study. Still unresolved: final model selection and revisions, output-token budgets, seed sets and repetition counts, temperature candidates, the optimization objective metric and trial budget, selected parameters, dataset identities and split definitions, and the choice of architecture variant.
 
-There is no loader, condition expansion, parameter merging, optimizer, or experiment script. The final configuration schema, condition resolution, override policy, completeness checks, and compatibility policy are defined by a later work item (CRA-33).
+There is no loader, condition expansion, parameter merging, optimizer, or experiment script.
+
+Override policy, completeness, and compatibility are defined by the [contracts](contracts.md#configuration-and-experiment-contracts). The `compatibility` block of these drafts corresponds to `CompatibilityPolicy`, and `execution.seeds` and `execution.repetitions_per_seed` to `RepetitionPolicy`. In the model-optimized draft, `optimization.method` and `optimization.objective_metric` correspond to `ParameterSelection.search_method` and `objective_metric`. The drafts predate the contracts and do not state a seed application rule, architecture, or budget, so none of them is a complete condition. `temperature_level` is a conceptual level: the greedy reference is expressed through actual parameters (`do_sample: false`), not as a provider temperature of zero.
 
 ## `profiles/` — Research Profiles
 
@@ -97,3 +106,5 @@ There is no arrow from `profiles/` to `config/` or to execution. Changing a conf
 
 - [components.md](components.md) — which components consume configuration.
 - [experimental-architecture.md](experimental-architecture.md) — how configuration defines experimental conditions.
+- [architecture-variants.md](architecture-variants.md) — variant configuration.
+- [computational-budgets.md](computational-budgets.md) — budget configuration.

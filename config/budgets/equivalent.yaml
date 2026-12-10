@@ -1,0 +1,21 @@
+# Draft budget declaration. Not executable: no loader reads this file and no
+# limit is enforced. Keys under `budget` are the fields of BudgetConfiguration.
+# No matched dimension and no limit value has been approved yet. A null limit
+# means "no aggregate limit stated", not zero and not unlimited execution.
+schema_version: 1
+configuration_status: draft
+
+budget:
+  configuration_id: equivalent_budget
+  version: "0-draft"
+  mode: equivalent
+  matched_dimensions: []
+  limits:
+    total_inference_calls: null
+    total_input_tokens: null
+    total_output_tokens: null
+  includes_coordination_inferences: true
+  includes_failed_inferences: true
+
+unresolved:
+  - matched_dimensions

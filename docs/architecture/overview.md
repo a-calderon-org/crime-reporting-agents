@@ -10,6 +10,8 @@ This document gives the overall architecture of Crime Reporting Agents and state
 | [orchestration.md](orchestration.md) | Central coordination and interchangeable strategies |
 | [experimental-architecture.md](experimental-architecture.md) | Benchmarking, ablation, evaluation boundary, and traceability |
 | [configuration.md](configuration.md) | Operational configuration and research profile separation |
+| [architecture-variants.md](architecture-variants.md) | Monolithic, single-model, and multi-model variant configuration |
+| [computational-budgets.md](computational-budgets.md) | Equivalent and natural budget configuration |
 
 ## Purpose
 
@@ -34,7 +36,7 @@ Every document in this directory labels components with one of three statuses.
 | **Planned: Phase 02** | A contract (interface and data shape) is to be defined and tested in Phase 02. No concrete runtime behavior accompanies it. |
 | **Planned: later phases** | A concrete implementation to be built after the contracts exist. |
 
-A component labelled as planned is not operational. Nothing described in this directory other than the items in [Current Implementation Status](#current-implementation-status) can be executed today. The domain, model abstraction, agent, skill, orchestration, input, and conversation contracts are data representations and interfaces: they can be constructed and validated but perform no workflow or inference.
+A component labelled as planned is not operational. Nothing described in this directory other than the items in [Current Implementation Status](#current-implementation-status) can be executed today. The domain, model abstraction, agent, skill, orchestration, input, conversation, configuration, and experiment contracts are data representations and interfaces: they can be constructed and validated but perform no workflow or inference.
 
 ## Approved Architecture
 
@@ -56,7 +58,7 @@ The components operate within a **single Python process** and call one another t
 | 8 | Model gateway and provider abstraction | Single inference boundary used by agents | Model abstraction contracts implemented; later phases (gateway) |
 | 9 | Local and remote model adapters | Isolate provider-specific details | Planned: later phases. `src/model_runner.py` is a technical reference only |
 | 10 | Report assembly and export | Combines sections into a report and serializes it as JSON, PDF, or DOCX | Report structure contracts implemented; later phases (assembly and export) |
-| 11 | Experimental execution infrastructure | Runs configured experiments and benchmarks | Draft experiment declarations only; Planned: Phase 02 (configuration contracts), later phases (runner) |
+| 11 | Experimental execution infrastructure | Runs configured experiments and benchmarks | Configuration and experiment contracts implemented; draft declarations; later phases (runner) |
 | 12 | Independent evaluation and human review | Assesses generated artifacts outside the generation workflow | Planned: later phases |
 | 13 | Execution trace and research artifacts | Records the conditions and outputs of every run | Planned: Phase 02 (contracts), later phases (collection) |
 
@@ -114,7 +116,7 @@ The dotted arrows are one-way emissions: a component hands records to the trace 
 
 ## Current Implementation Status
 
-The repository contains a minimal foundation and the domain, model abstraction, agent, skill, orchestration, input, and conversation contracts. It contains no part of the architecture above that can be run as a multi-agent system.
+The repository contains a minimal foundation and the domain, model abstraction, agent, skill, orchestration, input, conversation, configuration, and experiment contracts. It contains no part of the architecture above that can be run as a multi-agent system.
 
 | Item | Status | Notes |
 |---|---|---|
@@ -134,7 +136,11 @@ The repository contains a minimal foundation and the domain, model abstraction, 
 | `src/contracts/inputs/` | Implemented | Language policy, candidate observations, processing requests, results, and failures, request-to-result validation, and the `InputProcessor` protocol. No processor exists. See [contracts.md](contracts.md#input-and-conversation-contracts). |
 | `src/contracts/conversation/` | Implemented | Messages, history, clarification budget and termination, snapshots, requests, results, progression and request-to-result validation, and the `ConversationHandler` protocol. No handler exists. |
 | `tests/contracts/inputs/`, `tests/contracts/conversation/` | Implemented | Contract tests using synthetic data and test-only stand-ins. Run locally; not part of continuous integration. |
+| `src/contracts/configuration/` | Implemented | Model catalog, architecture variants, context, budgets, compatibility, and conversation conditions. See [contracts.md](contracts.md#configuration-and-experiment-contracts). |
+| `src/contracts/experiments/` | Implemented | Experiment definitions, conditions, comparisons, seeds, and synthetic dataset references. No runner exists. |
+| `tests/contracts/configuration/`, `tests/contracts/experiments/` | Implemented | Contract tests using synthetic data. Run locally; not part of continuous integration. |
 | `config/experiments/` | Draft declarations | Three preliminary experiment configurations. Nothing loads or executes them. See [configuration.md](configuration.md#preliminary-experimental-configurations). |
+| `config/architectures/`, `config/budgets/` | Draft declarations | Three architecture variants and two budget modes with open decisions. Nothing loads them. |
 | `.github/workflows/ci.yml` | Implemented | Static validation only. |
 | Architectural documentation | Implemented (this directory) | Describes the target architecture. It is documentation, not code. |
 | Everything else in the component table above | Not implemented | See the statuses in the table. |
