@@ -94,7 +94,7 @@ None of the capabilities in this section is currently available.
 
 ## Current Repository Status
 
-The repository contains a minimal code foundation, the [domain](docs/architecture/contracts.md#domain-contracts), [model abstraction](docs/architecture/contracts.md#model-abstraction-contracts), [agent and skill](docs/architecture/contracts.md#agent-and-skill-contracts), [orchestration](docs/architecture/contracts.md#orchestration-contracts), [input and conversation](docs/architecture/contracts.md#input-and-conversation-contracts), and [configuration and experiment](docs/architecture/contracts.md#configuration-and-experiment-contracts) contracts with their tests, [draft configuration declarations](docs/architecture/configuration.md), and the [architectural documentation](docs/architecture/overview.md) for the design that follows. The documentation describes the target architecture; none of its components is implemented. The contracts are immutable data representations and interfaces with structural validation and no workflow or inference behavior.
+The repository contains a minimal code foundation, the [domain](docs/architecture/contracts.md#domain-contracts), [model abstraction](docs/architecture/contracts.md#model-abstraction-contracts), [agent and skill](docs/architecture/contracts.md#agent-and-skill-contracts), [orchestration](docs/architecture/contracts.md#orchestration-contracts), [input and conversation](docs/architecture/contracts.md#input-and-conversation-contracts), [configuration and experiment](docs/architecture/contracts.md#configuration-and-experiment-contracts), and [execution trace and error](docs/architecture/contracts.md#execution-trace-and-error-contracts) contracts with their tests, [draft configuration declarations](docs/architecture/configuration.md), and the [architectural documentation](docs/architecture/overview.md) for the design that follows. The documentation describes the target architecture; none of its components is implemented. The contracts are immutable data representations and interfaces with structural validation and no workflow or inference behavior.
 
 | Component | Content |
 |---|---|
@@ -114,6 +114,9 @@ The repository contains a minimal code foundation, the [domain](docs/architectur
 | `src/contracts/configuration/` | Configuration contracts: model catalog, architecture variants, context distribution, budgets, compatibility, and conversation conditions |
 | `src/contracts/experiments/` | Experiment contracts: definitions, conditions, comparisons, seeds and repetitions, synthetic dataset references, and parameter selection records |
 | `tests/contracts/configuration/`, `tests/contracts/experiments/` | Pytest contract tests for the configuration and experiment contracts, using synthetic data |
+| `src/contracts/errors/` | Error contracts: one structured error with origin, operation attribution, preserved component failures, and causes |
+| `src/contracts/trace/` | Execution trace contracts: identity, authorized configuration, software, inference, section, agent, orchestration, and context evidence, measurements, budget assessments, artifact references, outcomes, and the execution record |
+| `tests/contracts/trace/`, `tests/contracts/errors/` | Pytest contract tests for the trace and error contracts, using synthetic data |
 | `src/model_runner.py` | Local text generation with Hugging Face causal language models |
 | `src/utils.py` | Loading of the model configuration file |
 | `config/models.yaml` | Operational configuration: initial model list; not the final experimental selection |
@@ -127,7 +130,7 @@ The repository contains a minimal code foundation, the [domain](docs/architectur
 
 The `config/` directory holds only the configuration needed to configure and execute the system. No profile schema or profile processing exists yet.
 
-`src/model_runner.py` and `src/utils.py` **do not constitute a multi-agent system**. They are a technical reference for future local inference and model configuration management. The contracts define data and interfaces only: they contain no agent, orchestrator or orchestration strategy, model adapter, input processor, conversation handler, audio or document extraction, persistence, or report export.
+`src/model_runner.py` and `src/utils.py` **do not constitute a multi-agent system**. They are a technical reference for future local inference and model configuration management. The contracts define data and interfaces only: they contain no agent, orchestrator or orchestration strategy, model adapter, input processor, conversation handler, audio or document extraction, trace collection, persistence, serialization, or report export.
 
 Limitations of the current state:
 
@@ -215,6 +218,13 @@ crime-reporting-agents/
 │   │   │   ├── requests.py
 │   │   │   ├── results.py
 │   │   │   └── snapshot.py
+│   │   ├── errors/
+│   │   │   ├── __init__.py
+│   │   │   ├── _validation.py
+│   │   │   ├── consistency.py
+│   │   │   ├── enums.py
+│   │   │   ├── failures.py
+│   │   │   └── security.py
 │   │   ├── experiments/
 │   │   │   ├── __init__.py
 │   │   │   ├── _validation.py
@@ -260,6 +270,24 @@ crime-reporting-agents/
 │   │   │   ├── identity.py
 │   │   │   ├── inputs.py
 │   │   │   └── registry.py
+│   │   ├── trace/
+│   │   │   ├── __init__.py
+│   │   │   ├── _validation.py
+│   │   │   ├── agents.py
+│   │   │   ├── artifacts.py
+│   │   │   ├── budgets.py
+│   │   │   ├── configuration.py
+│   │   │   ├── consistency.py
+│   │   │   ├── context.py
+│   │   │   ├── deviations.py
+│   │   │   ├── enums.py
+│   │   │   ├── identity.py
+│   │   │   ├── inference.py
+│   │   │   ├── measurements.py
+│   │   │   ├── orchestration.py
+│   │   │   ├── record.py
+│   │   │   ├── sections.py
+│   │   │   └── software.py
 │   │   └── models/
 │   │       ├── __init__.py
 │   │       ├── _validation.py
@@ -310,6 +338,8 @@ crime-reporting-agents/
     │   │   ├── test_conversation_exchange.py
     │   │   ├── test_conversation_progression.py
     │   │   └── test_conversation_snapshot.py
+    │   ├── errors/
+    │   │   └── test_execution_errors.py
     │   ├── experiments/
     │   │   ├── synthetic_experiments.py
     │   │   ├── test_experiment_conditions.py
@@ -330,6 +360,13 @@ crime-reporting-agents/
     │   │   ├── test_skill_identity.py
     │   │   ├── test_skill_inputs.py
     │   │   └── test_skill_registry.py
+    │   ├── trace/
+    │   │   ├── synthetic_trace.py
+    │   │   ├── test_trace_evidence.py
+    │   │   ├── test_trace_identity.py
+    │   │   ├── test_trace_inference.py
+    │   │   ├── test_trace_measurements.py
+    │   │   └── test_trace_record.py
     │   └── models/
     │       ├── test_assignments.py
     │       ├── test_capabilities.py
@@ -484,6 +521,14 @@ python -m pytest tests/contracts/configuration tests/contracts/experiments
 ```
 
 The tests load no configuration file, execute no model, and run no experiment.
+
+### Running the Trace and Error Contract Tests
+
+```bash
+python -m pytest tests/contracts/trace tests/contracts/errors
+```
+
+The tests execute no model, create no report, and persist no record.
 
 ### Software Validation and Experimental Evaluation
 

@@ -80,7 +80,8 @@ Each agent receives explicitly defined context, an assigned model reference, and
 ### 13. Execution Trace and Research Artifacts
 
 - **Responsibility:** receive and keep the records that describe each run and the artifacts it produced, so that results can be tied to the conditions that produced them.
-- **Boundary:** records are written one way from the generation side. Unavailable measurements are represented as unavailable. Records contain no credentials or secrets.
+- **Contracts:** [execution trace and error contracts](contracts.md#execution-trace-and-error-contracts) are implemented, including attribution of input processing and conversation inference. Collection and storage are not.
+- **Boundary:** records are written one way from the generation side and influence no model, prompt, skill, orchestration, or experimental configuration. Unavailable measurements are represented as unavailable. Records are built to exclude credentials and secrets; the checks are bounded.
 
 ## Dependency Boundaries
 
@@ -140,7 +141,7 @@ Notes on reading the graph:
 - Agents reach models only through the model-gateway contract in `CON`. The orchestrator supplies the gateway to agents at run time; no agent imports `GW` or `ADAPT`.
 - The input layer and the conversation state feed the orchestrator through the case-context contract; neither depends on any agent.
 - Evaluation has no inbound arrow from any generation component, and no generation component has an arrow to evaluation. Evaluation reads artifacts through the trace and artifact contracts.
-- The trace contract is part of `CON`. Components emit records through it; no component reads records back during generation.
+- The trace and error contracts are part of `CON`. Records flow out of generation; no component reads them back, and the orchestration package keeps its own minimal `OrchestrationTraceSink` without depending on them.
 
 ## Component Interaction Summary
 

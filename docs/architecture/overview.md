@@ -36,7 +36,7 @@ Every document in this directory labels components with one of three statuses.
 | **Planned: Phase 02** | A contract (interface and data shape) is to be defined and tested in Phase 02. No concrete runtime behavior accompanies it. |
 | **Planned: later phases** | A concrete implementation to be built after the contracts exist. |
 
-A component labelled as planned is not operational. Nothing described in this directory other than the items in [Current Implementation Status](#current-implementation-status) can be executed today. The domain, model abstraction, agent, skill, orchestration, input, conversation, configuration, and experiment contracts are data representations and interfaces: they can be constructed and validated but perform no workflow or inference.
+A component labelled as planned is not operational. Nothing described in this directory other than the items in [Current Implementation Status](#current-implementation-status) can be executed today. The domain, model abstraction, agent, skill, orchestration, input, conversation, configuration, experiment, trace, and error contracts are data representations and interfaces: they can be constructed and validated but perform no workflow or inference.
 
 ## Approved Architecture
 
@@ -60,7 +60,7 @@ The components operate within a **single Python process** and call one another t
 | 10 | Report assembly and export | Combines sections into a report and serializes it as JSON, PDF, or DOCX | Report structure contracts implemented; later phases (assembly and export) |
 | 11 | Experimental execution infrastructure | Runs configured experiments and benchmarks | Configuration and experiment contracts implemented; draft declarations; later phases (runner) |
 | 12 | Independent evaluation and human review | Assesses generated artifacts outside the generation workflow | Planned: later phases |
-| 13 | Execution trace and research artifacts | Records the conditions and outputs of every run | Planned: Phase 02 (contracts), later phases (collection) |
+| 13 | Execution trace and research artifacts | Records the conditions and outputs of every run | Trace and error contracts implemented; later phases (collection and storage) |
 
 ### Architecture Diagram
 
@@ -116,7 +116,7 @@ The dotted arrows are one-way emissions: a component hands records to the trace 
 
 ## Current Implementation Status
 
-The repository contains a minimal foundation and the domain, model abstraction, agent, skill, orchestration, input, conversation, configuration, and experiment contracts. It contains no part of the architecture above that can be run as a multi-agent system.
+The repository contains a minimal foundation and the domain, model abstraction, agent, skill, orchestration, input, conversation, configuration, experiment, trace, and error contracts. It contains no part of the architecture above that can be run as a multi-agent system.
 
 | Item | Status | Notes |
 |---|---|---|
@@ -139,6 +139,9 @@ The repository contains a minimal foundation and the domain, model abstraction, 
 | `src/contracts/configuration/` | Implemented | Model catalog, architecture variants, context, budgets, compatibility, and conversation conditions. See [contracts.md](contracts.md#configuration-and-experiment-contracts). |
 | `src/contracts/experiments/` | Implemented | Experiment definitions, conditions, comparisons, seeds, and synthetic dataset references. No runner exists. |
 | `tests/contracts/configuration/`, `tests/contracts/experiments/` | Implemented | Contract tests using synthetic data. Run locally; not part of continuous integration. |
+| `src/contracts/errors/` | Implemented | Common structured error with origin, attribution, preserved component failures, and causal references. See [contracts.md](contracts.md#execution-trace-and-error-contracts). |
+| `src/contracts/trace/` | Implemented | Execution record, evidence contracts, measurements, budget assessments, artifact references, and consistency checks. No collector or storage exists. |
+| `tests/contracts/trace/`, `tests/contracts/errors/` | Implemented | Contract tests using synthetic data. Run locally; not part of continuous integration. |
 | `config/experiments/` | Draft declarations | Three preliminary experiment configurations. Nothing loads or executes them. See [configuration.md](configuration.md#preliminary-experimental-configurations). |
 | `config/architectures/`, `config/budgets/` | Draft declarations | Three architecture variants and two budget modes with open decisions. Nothing loads them. |
 | `.github/workflows/ci.yml` | Implemented | Static validation only. |

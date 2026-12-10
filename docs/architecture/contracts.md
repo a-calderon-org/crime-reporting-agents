@@ -1,8 +1,8 @@
 # Conceptual Contracts
 
-This document describes the contracts through which components interact and the responsibilities each contract carries. The domain contracts (`src/domain/`), the model abstraction contracts (`src/contracts/models/`), the agent and skill contracts (`src/contracts/agents/`, `src/contracts/skills/`), the orchestration contracts (`src/contracts/orchestration/`), the input and conversation contracts (`src/contracts/inputs/`, `src/contracts/conversation/`), and the configuration and experiment contracts (`src/contracts/configuration/`, `src/contracts/experiments/`) are implemented and are described as built. Every other contract below is conceptual: no Python classes exist for it, and its names and fields are not final. Contracts are defined and tested in Phase 02; see [overview.md](overview.md#status-terminology) for status terminology.
+This document describes the contracts through which components interact and the responsibilities each contract carries. The domain contracts (`src/domain/`), the model abstraction contracts (`src/contracts/models/`), the agent and skill contracts (`src/contracts/agents/`, `src/contracts/skills/`), the orchestration contracts (`src/contracts/orchestration/`), the input and conversation contracts (`src/contracts/inputs/`, `src/contracts/conversation/`), the configuration and experiment contracts (`src/contracts/configuration/`, `src/contracts/experiments/`), and the execution trace and error contracts (`src/contracts/trace/`, `src/contracts/errors/`) are implemented and are described as built. Every other contract below is conceptual: no Python classes exist for it, and its names and fields are not final. Contracts are defined and tested in Phase 02; see [overview.md](overview.md#status-terminology) for status terminology.
 
-Domain, model, agent, skill, orchestration, input, conversation, configuration, and experiment contract names (for example `CaseFact`, `AgentRequest`, or `OrchestrationRequest`) are the names of the implemented classes. Identifiers of other contracts written in code font are **provisional contract names**: they fix vocabulary for the documentation and may change when those contracts are implemented.
+Domain, model, agent, skill, orchestration, input, conversation, configuration, experiment, trace, and error contract names (for example `CaseFact`, `AgentRequest`, or `OrchestrationRequest`) are the names of the implemented classes. Identifiers of other contracts written in code font are **provisional contract names**: they fix vocabulary for the documentation and may change when those contracts are implemented.
 
 ## Contract Principles
 
@@ -557,7 +557,7 @@ Under both policies no agent runs without its required predecessor, no missing s
 | `MODEL_FAILURE` | `inference_failure`. With `inference_request_id`, the coordination response is unsuccessful and carries the same failure; without one (for example a capability lookup), no response exists. |
 | Other categories | Optional references; they may name successful coordination responses. |
 
-Genuine pre-execution failures need no evidence that does not exist. No exception object, raw provider payload, or operational secret is kept; descriptions visibly embedding credentials are rejected. This is not a cross-component error framework, which belongs to the [execution trace and error contracts](#execution-trace-and-error-contracts).
+Genuine pre-execution failures need no evidence that does not exist. No exception object, raw provider payload, or operational secret is kept; descriptions visibly embedding credentials are rejected. This is not a cross-component error framework; the common form is [`ExecutionError`](#structured-errors), which can keep this failure unchanged.
 
 ### Results and Outcomes
 
@@ -580,7 +580,7 @@ Coordination responses are kept in `coordination_responses`, separate from agent
 
 ### Trace Emission
 
-`OrchestrationTraceSink.emit(event)` is a one-way interface: it returns nothing and offers no read-back or evaluation feedback. `OrchestrationEvent` carries a caller-supplied identifier, the run identifier, a category, and exactly the typed information of that category: a decision, an execution record of the same run, open clarification requests, a failure, or the final outcome. No timestamp, measurement, or arbitrary payload is generated. Nothing persists, logs, or stores events, and no operational emitter exists. The complete execution trace schema and the cross-component error representation belong to the [execution trace and error contracts](#execution-trace-and-error-contracts) (CRA-34).
+`OrchestrationTraceSink.emit(event)` is a one-way interface: it returns nothing and offers no read-back or evaluation feedback. `OrchestrationEvent` carries a caller-supplied identifier, the run identifier, a category, and exactly the typed information of that category: a decision, an execution record of the same run, open clarification requests, a failure, or the final outcome. No timestamp, measurement, or arbitrary payload is generated. Nothing persists, logs, or stores events, and no operational emitter exists. The complete record of a run and the cross-component error representation are the separate [execution trace and error contracts](#execution-trace-and-error-contracts); orchestration does not depend on them.
 
 ### Request-to-Result Validation
 
@@ -787,15 +787,136 @@ python -m pytest tests/contracts/configuration tests/contracts/experiments
 
 ## Execution Trace and Error Contracts
 
-Status: **Planned: Phase 02**.
+Status: **Implemented** (Phase 02, work item CRA-34) in `src/contracts/errors/` and `src/contracts/trace/`. They are frozen dataclasses and string-valued enumerations that use the standard library and the public contracts above. No other package depends on them. They are data and structural validation only: nothing collects, times, counts, emits, serializes, or stores anything.
 
-An execution record describes one run. Its content is listed in [experimental-architecture.md](experimental-architecture.md#traceability). Its rules are:
+### Structured Errors
 
-- Unavailable measurements are explicitly represented as unavailable.
-- Records contain no credentials, API keys, authentication tokens, or other operational secrets.
-- Errors share one structured form that identifies where a failure originated: input, model, agent, skill, orchestration, assembly, or export.
+| Contract | Fields or purpose |
+|---|---|
+| `ExecutionError` | `error_id`, `run_id`, `origin`, `code`, `description`, `operation_kind`, `operation_id`, `component_failure`, `skill`, `cause_ids` |
+| `ErrorOrigin` | `CONFIGURATION`, `INPUT_PROCESSING`, `CONVERSATION`, `MODEL_INFERENCE`, `SKILL_RESOLUTION`, `AGENT_EXECUTION`, `ORCHESTRATION`, `REPORT_ASSEMBLY`, `DOCUMENT_EXPORT`, `EXPERIMENT_EXECUTION`, `TRACE_HANDLING`, `UNKNOWN` |
+| `OperationKind` | `INFERENCE`, `AGENT_EXECUTION`, `ORCHESTRATION_DECISION`, `INPUT_PROCESSING`, `CONVERSATION`, `REPORT_ASSEMBLY`, `EXPORT` |
+| `validate_error_causes` | Unique identifiers, one run, resolvable and acyclic causes |
+| `reject_sensitive_content`, `require_summary` | The shared [security checks](#security-and-immutability) |
 
-The orchestration contracts already provide a minimal one-way `OrchestrationTraceSink` and a narrowly scoped `OrchestrationFailure`. They do not define the complete record schema or the shared error form.
+An existing `InferenceFailure`, `AgentFailure`, `OrchestrationFailure`, `ConversationFailure`, or `InputProcessingFailure` is kept unchanged as `component_failure`. It fits only its own origin (a failure reporting an unresolved skill may also originate in `SKILL_RESOLUTION`), and `code` is then its category value, so component distinctions are not merged into generic ones. Causes are those declared; none is inferred. No exception object, stack trace, or provider response has a field.
+
+### Execution Evidence
+
+| Contract | Fields or purpose |
+|---|---|
+| `ExecutionIdentity` | Run and synthetic case; optionally experiment, version, condition, dataset, experiment seed, repetition index |
+| `AuthorizedConfiguration` | The CRA-33 architecture, budget, conversation, compatibility, parameter selection, repetition, and model catalog, held by value |
+| `SoftwareProvenance` | Software version or commit, runtime name and version, environment references |
+| `InferenceEvidence` | Consumer and role, requested and effective model and parameters, parameter outcomes, outcome, finish reason, usage, failure |
+| `SectionEvidence` | Section identity and type, run, report-generation inferences, agent execution |
+| `AgentEvidence` | Agent identity and version, request, assigned model and skills, used skills, inferences, outcome, section, step |
+| `OrchestrationEvidence` | Orchestrator descriptor, ordered decisions, orchestration outcome |
+| `ContextEvidence` | Consumer, case and revision, supplied facts and previous sections in order, execution and conversation references |
+| `ResourceEvidence`, `TokenTotal`, `ExecutionDuration`, `ObservedCount` | Coverage, token sums, end-to-end duration, clarification questions, counts |
+| `BudgetAssessment` | Limit, observed consumption, coverage, compliance |
+| `ArtifactReference` | Artifact, run, format, logical reference, report, section, supplied digest |
+| `ExecutionRecord` | Everything above, the errors, and the overall outcome |
+| `Deviation`, `find_deviations` | Differences between authorized conditions and evidence |
+| `validate_execution_identity`, `validate_execution_record` | Checks against a supplied experiment, case snapshots, and conversation states |
+
+Enumerations: `ExecutionOutcome`, `ConsumerRole`, `MeasurementCoverage`, `TokenDimension`, `TotalBasis`, `BudgetCompliance`, `ArtifactFormat`, and `DeviationCode`.
+
+### Identity and Repetition
+
+All identifiers and seeds are supplied; none is generated. An execution has either all experiment fields or none, so a standalone run invents no experiment or dataset. The experiment seed is distinct from the inference seed; `SeedApplication` states how they relate. `repetition_index` is **zero-based** within one seed: `0 <= repetition_index < repetitions_per_seed`.
+
+### Authorized Conditions and Actual Evidence
+
+| Kind | Where it is |
+|---|---|
+| Declared configuration | `AuthorizedConfiguration` |
+| Requested conditions | `requested_model`, `requested_parameters`, assigned model and skills |
+| Effective conditions | `effective_model`, `effective_parameters`, `parameter_outcomes` |
+| Deviations | `find_deviations(record, case_contexts)` |
+| Unavailable evidence | `ExecutionRecord.unavailable_evidence()` and `None` values |
+
+A record rejects evidence that **contradicts itself**: another run, duplicate or dangling references, a misattributed consumer or role, or an impossible outcome. It does not reject evidence that a run **departed from its configuration**, such as another model, an unauthorized fact, coordination inference under deterministic orchestration, or an exceeded budget; those are listed as deviations. Finding none does not show compliance. The configuration is never changed to match what happened. An identifier alone does not reconstruct a configuration the record does not hold.
+
+### Inference Roles
+
+| `ConsumerRole` | Authorized assignment |
+|---|---|
+| `REPORT_GENERATION` | The architecture's generation or agent assignments |
+| `COORDINATION` | The orchestrator's assignment |
+| `INPUT_PROCESSING` | None declared by the configuration contracts |
+| `CONVERSATION_HANDLING` | None declared by the configuration contracts |
+
+Input processing and conversation inferences need no agent or orchestration evidence. Since no assignment exists for them, their consumer, model, and parameters are neither authorized nor reported as a departure: `unavailable_evidence()` lists them as `.authorization`. Observed differences between their requested and effective conditions are still deviations. They do not affect the [architecture classification](architecture-variants.md#model-identity), which concerns report-generation models only.
+
+### Parameters and Content
+
+Effective values are never derived from requested ones, and an unknown revision stays unknown. Provider options are preserved as the model contracts hold them, including nested mappings and sequences, immutably and in order. Parameter statuses and inference outcome rules are those of the [model abstraction](#model-abstraction-contracts). The record keeps no prompt, message, generated text, fact value, or section content. Software version alone does not guarantee an identical environment.
+
+Agent executions are listed in execution order. Assigned and used skills are separate, with exact versions. Orchestration decisions refer to coordination inferences of their orchestrator only; their reason is a short operational note, not model reasoning. A monolithic run records inferences and no agent. Supplied context order is evidence and may matter experimentally; fact authorization remains order-independent and by key, and is checked only when the case snapshot is supplied.
+
+### Measurements and Budgets
+
+Per-inference tokens and durations stay in `InferenceUsage`. `ResourceEvidence` states whether the recorded inference calls (of every role) and agent executions are `COMPLETE`, `PARTIAL`, or `UNAVAILABLE`. A count with partial coverage is a lower bound; an unavailable one has no value, and zero is an observation. Agent executions are not inference calls.
+
+A `TokenTotal` is supplied, not computed. It states its **accounting scope** (the inference roles it covers and whether unsuccessful calls count), its provenance, and its basis:
+
+| `TotalBasis` | Meaning | Check against the record |
+|---|---|---|
+| `PER_CALL` | Sum of recorded per-inference measurements of one source and measurement scope | Must equal them; `COMPLETE` needs every call in scope recorded and measured |
+| `INDEPENDENT` | Aggregate observed as such by a provider or environment; needs no per-call value | A `COMPLETE` one cannot be below the recorded measurements, and equals them when every call in scope is recorded and measured |
+
+Declaring an independent total `COMPLETE` states that it covers its whole accounting scope; it needs a known measurement scope. Use `PARTIAL` when coverage cannot be established. With three calls and two reports, their sum is `PARTIAL`, never the total. Totals of different scope or provenance are neither compared nor added, and no per-call value is derived from a total. A generation-scoped total names report generation, and coordination if included; an end-to-end total names every role it covers. `total_tokens` is independent of input plus output. End-to-end duration is its own observation and is never a sum of inference durations.
+
+`ExecutionRecord.budget_assessments()` compares each stated limit with the evidence under the budget's accounting scope: report generation, coordination if the budget includes it, and unsuccessful calls if it includes them. Input processing and conversation calls never count against it.
+
+| Compliance | Requires |
+|---|---|
+| `WITHIN_LIMIT` | Complete coverage of exactly that accounting scope, at or below the limit |
+| `EXCEEDED` | A supplied total, even partial or narrower in accounting scope, or one call above the limit |
+| `UNCONFIRMED` | Anything else |
+
+For token limits, only measurements of a **known measurement scope** support either conclusion. A measurement of `UNKNOWN` scope is kept as recorded, with its value, provenance, and coverage, and remains useful evidence, but it confirms neither compliance nor exceedance. Complete coverage of the recorded calls does not resolve what each measurement includes. It also does not disturb what applicable known-scope evidence establishes. Where it is the only token evidence, the assessment reports no observed amount. Budgets declare no measurement scope, so both known scopes are eligible; they are not thereby equivalent for analysis. Inference-call limits do not depend on measurement scope.
+
+Token calls are not added up to detect an excess; that needs a supplied total. A total over more or fewer roles than the budget cannot establish compliance. Exceeding a budget does not invalidate a record, and equal token budgets do not establish equal computational cost.
+
+### Execution Outcomes
+
+The overall outcome is separate from inference, agent, orchestration, and conversation outcomes and from artifact export.
+
+| Outcome | Requires |
+|---|---|
+| `SUCCESS` | A report reference and a completed report-generation inference; every recorded agent succeeded (at least one for multi-agent); section evidence for every required section type; no error other than trace handling |
+| `PARTIAL` | An error and some available result |
+| `FAILED` | An error; earlier results may be present |
+| `CANCELLED` | Nothing further; not a technical failure |
+| `CLARIFICATION_REQUIRED` | Unresolved clarification references; no report and no error other than trace handling |
+
+Failures before any inference and after successful generation are representable. The configuration may be absent only for a failed or cancelled run with no inference, agent, or orchestration evidence. ### Structural Report Completeness
+
+`SUCCESS` requires a `SectionEvidence` for every type in the architecture's `required_section_types`, which must declare at least one. Each rests on successful report-generation inferences that did not end at the token limit or through a content filter. In a multi-agent run it names the agent execution that produced it; a monolithic run needs no agent. A report reference alone proves nothing. Other outcomes may hold incomplete section evidence.
+
+**Technical success is not experimental compliance.** A successful run may still show another effective model, adjusted parameters, unauthorized context, an exceeded budget, or a section type other than its agent declares; `find_deviations` reports these. A successful run may also carry trace-handling errors, so success does not imply complete evidence. Success claims nothing about factual correctness, legal correctness, or report quality.
+
+### Artifact References
+
+Formats are `PDF`, `DOCX`, and `JSON`; several may coexist. A reference is a logical name: absolute paths, URLs, query strings, and parent references are rejected. A valid reference does not show that the artifact exists, and no digest is computed.
+
+### Security and Immutability
+
+Records are frozen and collections are tuples. Trace-owned and nested text is checked for recognizable credential forms and token shapes, and mapping keys naming a credential or a raw payload, and authentication headers written as name-value pairs, are rejected at any depth. Descriptions, decision reasons, and parameter details are single lines of bounded length. Provider options carry no size limit. The authorized configuration includes authored instructions and passes the same checks.
+
+**These checks are not secret scanning.** An arbitrary secret or pasted payload without a recognizable form or key is not detected, and neither is personal information. Whoever builds a record remains responsible for sanitizing it.
+
+### Limitations
+
+Validation does not show that every operation was recorded, that a value or declared coverage is true, or that an artifact, report, or section exists. Future runtime collectors are responsible for accurate and complete evidence. Finding no deviation does not establish compliance. Coverage of calls is declared for the run as a whole, not per role.
+
+### Running the Trace and Error Contract Tests
+
+```bash
+python -m pytest tests/contracts/trace tests/contracts/errors
+```
 
 ## Report Structure and Export Contracts
 
