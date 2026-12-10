@@ -34,7 +34,7 @@ Every document in this directory labels components with one of three statuses.
 | **Planned: Phase 02** | A contract (interface and data shape) is to be defined and tested in Phase 02. No concrete runtime behavior accompanies it. |
 | **Planned: later phases** | A concrete implementation to be built after the contracts exist. |
 
-A component labelled as planned is not operational. Nothing described in this directory other than the items in [Current Implementation Status](#current-implementation-status) can be executed today. The domain, model abstraction, agent, and skill contracts are data representations and interfaces: they can be constructed and validated but perform no workflow or inference.
+A component labelled as planned is not operational. Nothing described in this directory other than the items in [Current Implementation Status](#current-implementation-status) can be executed today. The domain, model abstraction, agent, skill, orchestration, input, and conversation contracts are data representations and interfaces: they can be constructed and validated but perform no workflow or inference.
 
 ## Approved Architecture
 
@@ -46,8 +46,8 @@ The components operate within a **single Python process** and call one another t
 
 | # | Component | Role | Status |
 |---|---|---|---|
-| 1 | Multimodal input layer | Turns text, audio, forms, and documents into input artifacts | Input artifact contract implemented; later phases (processing) |
-| 2 | Conversation state and case context | Holds the consolidated case information and the state of the interaction | Domain contracts implemented; later phases (behavior) |
+| 1 | Multimodal input layer | Turns text, audio, forms, and documents into input artifacts | Input contracts implemented; later phases (processing) |
+| 2 | Conversation state and case context | Holds the consolidated case information and the state of the interaction | Domain and conversation contracts implemented; later phases (behavior) |
 | 3 | Central orchestrator | Coordinates agent execution for one report | Orchestration contracts implemented; later phases (orchestrator and strategies) |
 | 4 | Introduction Agent | Produces the introductory section | Agent contract implemented; later phases (agent) |
 | 5 | Development Agent | Produces the main narrative section | Agent contract implemented; later phases (agent) |
@@ -114,7 +114,7 @@ The dotted arrows are one-way emissions: a component hands records to the trace 
 
 ## Current Implementation Status
 
-The repository contains a minimal foundation and the domain, model abstraction, agent, skill, and orchestration contracts. It contains no part of the architecture above that can be run as a multi-agent system.
+The repository contains a minimal foundation and the domain, model abstraction, agent, skill, orchestration, input, and conversation contracts. It contains no part of the architecture above that can be run as a multi-agent system.
 
 | Item | Status | Notes |
 |---|---|---|
@@ -131,6 +131,9 @@ The repository contains a minimal foundation and the domain, model abstraction, 
 | `tests/contracts/agents/`, `tests/contracts/skills/` | Implemented | Contract tests using synthetic data and test-only implementations. Run locally; not part of continuous integration. |
 | `src/contracts/orchestration/` | Implemented | Strategy-neutral orchestration contracts, request-to-result validation, and the `Orchestrator` and `OrchestrationTraceSink` protocols. No orchestrator or strategy exists, and none has been executed. See [contracts.md](contracts.md#orchestration-contracts). |
 | `tests/contracts/orchestration/` | Implemented | Contract tests using synthetic data and test-only implementations. Run locally; not part of continuous integration. |
+| `src/contracts/inputs/` | Implemented | Language policy, candidate observations, processing requests, results, and failures, request-to-result validation, and the `InputProcessor` protocol. No processor exists. See [contracts.md](contracts.md#input-and-conversation-contracts). |
+| `src/contracts/conversation/` | Implemented | Messages, history, clarification budget and termination, snapshots, requests, results, progression and request-to-result validation, and the `ConversationHandler` protocol. No handler exists. |
+| `tests/contracts/inputs/`, `tests/contracts/conversation/` | Implemented | Contract tests using synthetic data and test-only stand-ins. Run locally; not part of continuous integration. |
 | `config/experiments/` | Draft declarations | Three preliminary experiment configurations. Nothing loads or executes them. See [configuration.md](configuration.md#preliminary-experimental-configurations). |
 | `.github/workflows/ci.yml` | Implemented | Static validation only. |
 | Architectural documentation | Implemented (this directory) | Describes the target architecture. It is documentation, not code. |

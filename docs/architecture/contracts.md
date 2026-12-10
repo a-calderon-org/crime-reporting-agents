@@ -1,8 +1,8 @@
 # Conceptual Contracts
 
-This document describes the contracts through which components interact and the responsibilities each contract carries. The domain contracts (`src/domain/`), the model abstraction contracts (`src/contracts/models/`), the agent and skill contracts (`src/contracts/agents/`, `src/contracts/skills/`), and the orchestration contracts (`src/contracts/orchestration/`) are implemented and are described as built. Every other contract below is conceptual: no Python classes exist for it, and its names and fields are not final. Contracts are defined and tested in Phase 02; see [overview.md](overview.md#status-terminology) for status terminology.
+This document describes the contracts through which components interact and the responsibilities each contract carries. The domain contracts (`src/domain/`), the model abstraction contracts (`src/contracts/models/`), the agent and skill contracts (`src/contracts/agents/`, `src/contracts/skills/`), the orchestration contracts (`src/contracts/orchestration/`), and the input and conversation contracts (`src/contracts/inputs/`, `src/contracts/conversation/`) are implemented and are described as built. Every other contract below is conceptual: no Python classes exist for it, and its names and fields are not final. Contracts are defined and tested in Phase 02; see [overview.md](overview.md#status-terminology) for status terminology.
 
-Domain, model, agent, skill, and orchestration contract names (for example `CaseFact`, `AgentRequest`, or `OrchestrationRequest`) are the names of the implemented classes. Identifiers of other contracts written in code font are **provisional contract names**: they fix vocabulary for the documentation and may change when those contracts are implemented.
+Domain, model, agent, skill, orchestration, input, and conversation contract names (for example `CaseFact`, `AgentRequest`, or `OrchestrationRequest`) are the names of the implemented classes. Identifiers of other contracts written in code font are **provisional contract names**: they fix vocabulary for the documentation and may change when those contracts are implemented.
 
 ## Contract Principles
 
@@ -112,7 +112,7 @@ Wrong types raise `TypeError`. Well-typed but structurally invalid values raise 
 - **`ReportSection`:** carries no agent, model, or provider attribution. Source fact references are unique. Narrative may be empty for an unwritten section.
 - **`ReportDocument`:** section order is preserved; section identifiers are unique. `COMPLETE` requires a non-empty `required_section_types` and, for every required type, at least one section of that type with non-empty narrative in all sections of that type. `PARTIAL` permits missing or empty required sections. No section type is required for every report. Completeness is structural and says nothing about factual, linguistic, or legal correctness.
 
-An entity does not resolve references to information it does not own. For example, `ReportSection.source_fact_ids` and `ClarificationRequest.target_fact_ids` are checked against a `CaseContext` only by a future composition boundary.
+An entity does not resolve references to information it does not own. For example, `ReportSection.source_fact_ids` and `ClarificationRequest.target_fact_ids` are checked against a `CaseContext` only by a composition boundary: the [conversation snapshot](#conversation-snapshot) and the orchestration request check clarification references, while report section references await report assembly.
 
 ### Not Implemented
 
@@ -516,7 +516,7 @@ The domain `CaseContext`, `ConversationState`, and `ClarificationRequest` are re
 - `WAIT_FOR_CLARIFICATION`: open requests block generation. The result is `CLARIFICATION_REQUIRED` with exactly those open requests, no agent execution, and no failure. No coordination inference is required.
 - `PROCEED_WITH_UNRESOLVED_FACTS`: generation may proceed. Unresolved facts reach agents unchanged, and the open requests remain visible in the result. `CLARIFICATION_REQUIRED` is not a valid outcome under this policy.
 
-In every outcome `clarification_requests` equals the open requests of the supplied state, unchanged. No answer is fabricated, no request is closed or created, and no conversation stage changes. An orchestration result does not establish that the conversation is completed. Question generation, answers, clarification limits, and stage transitions belong to the conversational component (CRA-32 and later phases).
+In every outcome `clarification_requests` equals the open requests of the supplied state, unchanged. No answer is fabricated, no request is closed or created, and no conversation stage changes. An orchestration result does not establish that the conversation is completed. Answers and clarification limits are represented by the [conversation contracts](#input-and-conversation-contracts); question generation and stage transitions belong to the conversational component of later phases.
 
 ### Execution Policies and Dependencies
 
@@ -603,15 +603,123 @@ The tests use synthetic data and test-only stand-ins; their inference responses 
 python -m pytest tests/contracts/orchestration
 ```
 
-## Conversation and Input Contracts
+## Input and Conversation Contracts
 
-Status: **Implemented** as data representations (`InputArtifact`, `ClarificationRequest`, `ConversationState`; see [Domain Contracts](#domain-contracts)). **Planned: later phases** for conversation history, state transitions, and clarification behavior.
+Status: **Implemented** (Phase 02, work item CRA-32) in `src/contracts/inputs/` and `src/contracts/conversation/`. They are frozen dataclasses, string-valued enumerations, and `typing.Protocol` interfaces using only the Python standard library, the public domain contracts, and, for conversation, the public input contracts. No input processor or conversation handler exists. Nothing reads, transcribes, extracts, translates, or detects the language of any content.
 
-- Separate representation of conversation state, consolidated case context, original input artifacts, and clarification requests. Conversation history has no representation yet.
-- Input artifacts for text, audio, structured forms, and documents, each with a source reference and, when known, a language.
-- Bounded clarification: a clarification process has an explicit end, and information still missing at that point stays explicitly unresolved. The domain represents this end state; the bounding workflow is planned for later phases.
+```text
+conversation contracts ──> input contracts ──> domain contracts
+          └──────────────────────────────────> domain contracts
+```
 
-See [data-flow.md](data-flow.md).
+The domain `InputArtifact`, `InputKind`, `FactObservation`, `CaseFact`, `CaseContext`, `InformationStatus`, `EvidenceStatus`, `ConversationState`, `ConversationStage`, `ClarificationRequest`, `ClarificationStatus`, and `FrozenMap` are reused unchanged.
+
+### Input Contracts
+
+| Contract | Module | Fields |
+|---|---|---|
+| `LanguagePolicy` | `languages.py` | `accepted_input_languages`, `conversation_language`, `report_language` |
+| `CandidateObservation` | `observations.py` | `key`, `observation: FactObservation` |
+| `InputProcessingRequest` | `requests.py` | `request_id`, `case_id`, `artifact`, `language_policy` |
+| `InputProcessingFailure` | `failures.py` | `category`, `description` |
+| `InputProcessingResult` | `results.py` | `request_id`, `outcome`, `derived_artifacts`, `candidate_observations`, `failure` |
+| `validate_input_processing_result` | `consistency.py` | Request-to-result structural validation |
+| `InputProcessor` | `processor.py` | `process(request) -> InputProcessingResult` |
+
+| Enumeration | Members |
+|---|---|
+| `InputProcessingOutcome` | `SUCCESS`, `PARTIAL`, `FAILED` |
+| `InputProcessingFailureCategory` | `INVALID_INPUT`, `UNSUPPORTED_INPUT`, `PROCESSING_FAILURE`, `UNKNOWN` |
+
+**Artifacts and provenance.** All four input kinds are `InputArtifact`: text keeps its verbatim content, forms keep immutable structured content, and audio and document artifacts keep only an external reference. A processing request carries one original artifact (no `derived_from`). A transcript, extracted text, translation, or normalized form is a new artifact with its own identifier that names its sources, so the original is never replaced. `validate_input_processing_result` requires matching request identifiers, no reuse of the original identifier, derivation sources limited to the request artifact and the result's own derivatives, no cycle, and candidate observations that cite one of these artifacts.
+
+**Candidate observations** are proposed information, not accepted or verified case information. Their evidence status is `REPORTED` or `UNVERIFIED`; `VERIFIED` is rejected because extraction is not independent verification. Several candidates may share a key, and contradictory ones are kept side by side. Observation identifiers are unique within a result. Nothing creates a `CaseFact`, selects a value, resolves a conflict, scores confidence, or changes a `CaseContext`.
+
+| Outcome | Derivatives and candidates | Failure |
+|---|---|---|
+| `SUCCESS` | Any number, including none | Not allowed |
+| `PARTIAL` | At least one | Required |
+| `FAILED` | None | Required |
+
+### Language Policy
+
+The three dimensions are configured explicitly. Accepted input languages are non-empty and unique; the conversation and report languages are independent of them and of each other. Identifiers are compared exactly as written, without a language taxonomy or normalization. An original artifact whose declared language is not accepted is rejected by the processing request, the conversation request, and the conversation snapshot. An unknown language stays unknown. Derived artifacts are not restricted, and never replace their originals.
+
+### Conversation Contracts
+
+| Contract | Module | Fields |
+|---|---|---|
+| `ConversationMessage` | `messages.py` | `message_id`, `role: ConversationRole`, `content`, `artifact_ids`, `clarification_request_ids` |
+| `ConversationHistory` | `history.py` | `conversation_id`, `case_id`, `messages` |
+| `ClarificationLimits` | `clarification.py` | `max_questions` |
+| `ClarificationProgress` | `clarification.py` | `limits`, `questions_asked`, `termination_reason`; derived `remaining_questions` |
+| `ConversationSnapshot` | `snapshot.py` | `history`, `state`, `case_context`, `language_policy`, `clarification_progress` |
+| `ConversationRequest` | `requests.py` | `request_id`, `current_snapshot`, `new_messages`, `new_artifacts` |
+| `ConversationFailure` | `failures.py` | `category`, `description`, `input_failure` |
+| `ConversationResult` | `results.py` | `request_id`, `outcome`, `snapshot`, `failure` |
+| `validate_conversation_progression`, `validate_conversation_result` | `consistency.py` | Snapshot-to-snapshot and request-to-result structural validation |
+| `ConversationHandler` | `handler.py` | `handle(request) -> ConversationResult` |
+
+| Enumeration | Members |
+|---|---|
+| `ConversationRole` | `USER`, `ASSISTANT`, `SYSTEM` |
+| `ClarificationTerminationReason` | `NO_CLARIFICATION_NEEDED`, `INFORMATION_RESOLVED`, `USER_UNABLE_TO_PROVIDE`, `LIMIT_REACHED`, `CLARIFICATION_DISABLED`, `CANCELLED` |
+| `ConversationOutcome` | `AWAITING_INPUT`, `CLARIFICATION_REQUIRED`, `READY_FOR_GENERATION`, `FAILED`, `CANCELLED` |
+| `ConversationFailureCategory` | `INVALID_INPUT`, `INPUT_PROCESSING_FAILURE`, `HANDLING_FAILURE`, `UNKNOWN` |
+
+### Messages and History
+
+Messages describe the user-facing exchange and are not model inference messages. A user message references one or more original artifacts and has no text of its own, so supplied content exists in one place; it may name the clarification requests it answers. An assistant message has non-blank text and may name the requests it communicates. A system message is a notification without references. History keeps the supplied order, may be empty, and is never sorted, summarized, truncated, or rewritten.
+
+### Conversation Snapshot
+
+A snapshot relates history, state, case context, language policy, and clarification progress, which stay separate concepts. It requires one case and one conversation identity, matching context revisions, and resolvable artifact, fact, and request references. User messages cite original, collected artifacts. A user message answers only requests communicated earlier, and response attribution agrees in both directions: each answered request records a response that is, or derives from, an artifact of that message, and every recorded response is, or derives only from, artifacts supplied in answer to that request. Closed requests stay represented. Assistant and system text is never user evidence.
+
+### Progressive Snapshots
+
+A conversation evolves as a series of immutable snapshots. `validate_conversation_progression(previous, current)` compares two supplied snapshots and produces nothing. Identity, report type, language policy, and question limit are unchanged; a terminal stage (`COMPLETED`, `FAILED`, or `CANCELLED`) never changes in later snapshots; earlier messages remain an unchanged prefix; artifacts, collected references, fact identifiers and keys, observations, clarification requests with their questions and targets, and recorded responses are all kept. The context revision never moves backward and must increase when artifacts or facts change; a change to the conversation alone needs no new revision. "Unchanged" means equal content and equal types, so `True`, `1`, and `1.0` differ at any depth. A fact's status may change when observations are added, under the [domain rules](#information-status) for selection and resolution.
+
+### Bounded Clarification and Termination
+
+`max_questions` is explicit; `0` disables clarification, and there is no default or unlimited value. Each request referenced by an assistant message consumes one unit, including a repeated question. Creating a request without communicating it, receiving an answer, a new context revision, and a new request identifier neither consume nor restore units. `questions_asked` must equal the references recorded in the history, and nothing is inferred from message text. An exhausted budget does not prevent answers to questions already asked.
+
+Termination is declared, never inferred. `LIMIT_REACHED` requires an exhausted positive budget, `CLARIFICATION_DISABLED` a budget of zero, and a terminated process has no open request, keeps its reason, and asks nothing further. An exhausted budget, a terminated clarification process, a closed request, and a finished conversation are four different things. Ending clarification supplies no information: unknown, contradictory, and pending facts stay as they are, and no fact must become supplied.
+
+A request for missing information targets an existing `CaseFact`, which may state that the information has not been supplied. No report field is mandatory, and no fact is fabricated for completeness.
+
+### Conversation Requests and Results
+
+A request carries the current snapshot and the newly supplied user messages and original artifacts, which may both be empty. New messages reference only the new artifacts, new identifiers collide with nothing in the snapshot, and answered requests were already communicated.
+
+| Outcome | Requirements |
+|---|---|
+| `AWAITING_INPUT` | Non-terminal stage; no failure |
+| `CLARIFICATION_REQUIRED` | Non-terminal stage; clarification not terminated; an open request already communicated or still within budget; no failure |
+| `READY_FOR_GENERATION` | Non-terminal stage; no failure; open requests may remain |
+| `FAILED` | A structured failure; required when the stage is `FAILED` |
+| `CANCELLED` | Exactly when the stage is `CANCELLED`; no failure |
+
+`validate_conversation_result(request, result)` requires matching identifiers and a valid progression. Unless the result is `FAILED`, submitted messages are appended in order before any response and submitted artifacts are collected. A failed result may leave input unaccepted; the request then remains the record of the submission. No result replaces submitted input or adds user messages or original artifacts that were not supplied.
+
+### Handoff to Generation
+
+The [orchestration request](#orchestration-contracts) is unchanged. Its `case_context` and `conversation_state` come from the snapshot's case context and state, and its `language` from `language_policy.report_language`. History and clarification accounting do not reach `AgentContext`. `READY_FOR_GENERATION` means a handoff is structurally available; it claims neither completeness nor correctness and does not override `WAIT_FOR_CLARIFICATION`.
+
+### Experimental Use
+
+The same consolidated `CaseContext` can be given to different generation conditions, which isolates generation. Original inputs, derivatives, candidates, and snapshots can also record the stages before generation, so that their effects can be considered separately. Neither experimental design is implemented.
+
+### Limitations
+
+Validation is structural. It does not show that an extraction, transcript, or translation is accurate, that information was needed, that a declared termination reason is truthful, or that a handler recorded everything that happened. Apart from keeping terminal stages, stage changes between snapshots are not constrained: progression validation is not a conversation state machine. Descriptions of failures reject only visibly embedded credentials.
+
+### Running the Input and Conversation Contract Tests
+
+The tests use synthetic data and test-only stand-ins. From the repository root:
+
+```bash
+python -m pytest tests/contracts/inputs tests/contracts/conversation
+```
 
 ## Configuration and Experiment Contracts
 
@@ -650,7 +758,8 @@ Status: **Implemented** for the structured representation (`ReportSection`, `Rep
 | Orchestration | Orchestration strategies | Experimental execution |
 | Skill resolution | Skills registry | Orchestrator; agents receive resolved definitions |
 | Case context | Conversation state and case context | Orchestrator |
-| Input artifact production | Multimodal input layer | Conversation state and case context |
+| Input processing | Multimodal input layer | Conversation state and case context |
+| Conversation handling | Conversation state and case context | Programmatic callers, experimental execution |
 | Report assembly | Report assembly | Orchestrator |
 | Export | Report export | Orchestrator, experimental execution |
 | Trace emission | Execution trace | All generation components, one way |

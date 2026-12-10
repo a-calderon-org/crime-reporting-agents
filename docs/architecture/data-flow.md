@@ -1,6 +1,6 @@
 # Information Flows and Conversational Boundaries
 
-This document describes how information moves through the system, and where the conversational boundaries lie. All flows described here are **Planned**: no flow is operational today. The data they carry is represented by the implemented domain contracts. See [overview.md](overview.md#status-terminology) for status terminology and [contracts.md](contracts.md) for the concepts involved.
+This document describes how information moves through the system, and where the conversational boundaries lie. All flows described here are **Planned**: no flow is operational today. The data they carry is represented by the implemented domain, input, and conversation contracts. See [overview.md](overview.md#status-terminology) for status terminology and [contracts.md](contracts.md) for the concepts involved.
 
 ## Conversational Concepts
 
@@ -9,12 +9,14 @@ Five concepts are kept separate.
 | Concept | Meaning |
 |---|---|
 | Conversation history | The ordered record of what was exchanged in the interaction. |
-| Conversation state | Where the interaction stands: what has been collected, what is pending, whether clarification has ended. |
+| Conversation state | Where the interaction stands: its stage, what has been collected, and the clarification requests. |
 | Consolidated case context | The current, structured view of the case: its facts with provenance and information status. |
 | Original input artifacts | The inputs exactly as supplied, kept unchanged. |
 | Pending clarification requests | Open questions about missing, contradictory, or ambiguous information. |
 
 Consolidated case context is derived from the input artifacts. Nothing derived replaces the original artifact.
+
+A [`ConversationSnapshot`](contracts.md#conversation-snapshot) relates these concepts, with the language policy and the clarification budget, without merging them. A conversation evolves as a series of immutable snapshots in which earlier messages, artifacts, observations, and requests are preserved.
 
 ## Supported Inputs
 
@@ -25,7 +27,9 @@ Consolidated case context is derived from the input artifacts. Nothing derived r
 | Structured forms | Field-based input. |
 | Documents | Supporting documents. |
 
-Input and report languages are configurable. The language of user-supplied information is never altered in the original artifact.
+Accepted input languages, the conversation language, and the report language are configured separately through a [`LanguagePolicy`](contracts.md#language-policy). The language of user-supplied information is never altered in the original artifact.
+
+Transcripts, extracted text, translations, and normalized forms are derived artifacts that name their sources. [Input processing](contracts.md#input-contracts) may also propose candidate observations. They are not accepted case information and cannot be marked as verified.
 
 Audio transcription, document extraction, and multilingual processing are not implemented.
 
@@ -68,7 +72,7 @@ flowchart TD
 
 ### Bounded Clarification
 
-Clarification does not continue indefinitely. A clarification process ends when the information is supplied, when the user states it cannot be supplied, or when a configured limit is reached. Information still missing at that point is not guessed. It remains in the case context as **unknown**, **pending**, **contradictory**, or **not applicable**, and generation proceeds with it represented as such.
+Clarification does not continue indefinitely. The question budget is explicit, each communicated request consumes one unit, and the end of the process is [declared with a reason](contracts.md#bounded-clarification-and-termination), such as the information being supplied, the user being unable to supply it, or the limit being reached. Information still missing at that point is not guessed. It remains in the case context as **unknown**, **pending**, **contradictory**, or **not applicable**, and generation proceeds with it represented as such.
 
 ## Information Provenance Through the Flow
 
@@ -86,6 +90,7 @@ The flow runs in one direction. Generated narrative appears at the section stage
 ## Boundaries
 
 - **Input to generation.** Input processing is independent of the generation agents. Agents receive case context, never raw media.
+- **Conversation to orchestration.** The orchestration request takes the case context, the conversation state, and the report language from the snapshot. Conversation history and clarification accounting are not passed to agents. See [handoff to generation](contracts.md#handoff-to-generation).
 - **Case context to agents.** Agents receive only the context the orchestrator assigns to them. See [orchestration.md](orchestration.md) for context distribution.
 - **Agents to assembly.** Assembly consumes structured section results only.
 - **Assembly to export.** Serialization works from the structured document and does not alter its content.
