@@ -197,6 +197,39 @@ def test_inconsistent_model_failure_attribution(responses, failure, match):
     rejected(failed_result(inference_responses=responses, failure=failure), match)
 
 
+def attributed_failure(category, request_id):
+    attribution = {
+        AgentFailureCategory.SKILL_UNAVAILABLE: {"skill": REFERENCES[0]},
+        AgentFailureCategory.SKILL_INPUT_MISSING: {
+            "skill": REFERENCES[0],
+            "missing_input": "synthetic_location",
+        },
+        AgentFailureCategory.MODEL_FAILURE: {"inference_failure": TIMEOUT},
+    }
+    return AgentFailure(
+        category, "x", inference_request_id=request_id, **attribution.get(category, {})
+    )
+
+
+@pytest.mark.parametrize("category", list(AgentFailureCategory))
+def test_every_inference_reference_must_name_a_preserved_response(category):
+    validate_agent_result(request(), failed_result(failure=attributed_failure(category, None)))
+    rejected(
+        failed_result(
+            inference_responses=(response(),),
+            failure=attributed_failure(category, "missing"),
+        ),
+        "preserved",
+    )
+
+
+def test_an_invalid_output_may_reference_a_successful_inference():
+    failure = attributed_failure(AgentFailureCategory.INVALID_OUTPUT, "inference-1")
+    validate_agent_result(
+        request(), failed_result(inference_responses=(response(),), failure=failure)
+    )
+
+
 def test_wrong_argument_types():
     with pytest.raises(TypeError):
         validate_agent_result(None, result())

@@ -101,20 +101,19 @@ def _check_failure_attribution(request: AgentRequest, result: AgentResult) -> No
             i.name == failure.missing_input and i.required for i in skill.inputs
         ):
             raise ValueError("missing_input must be a required input declared by the skill")
-    if (
-        failure.category is AgentFailureCategory.MODEL_FAILURE
-        and failure.inference_request_id is not None
-    ):
-        response = next(
-            (
-                item
-                for item in result.inference_responses
-                if item.request_id == failure.inference_request_id
-            ),
-            None,
-        )
-        if response is None:
-            raise ValueError("the failed inference response must be preserved in the result")
+    if failure.inference_request_id is None:
+        return
+    response = next(
+        (
+            item
+            for item in result.inference_responses
+            if item.request_id == failure.inference_request_id
+        ),
+        None,
+    )
+    if response is None:
+        raise ValueError("the referenced inference response must be preserved in the result")
+    if failure.category is AgentFailureCategory.MODEL_FAILURE:
         if response.outcome is InferenceOutcome.SUCCESS:
             raise ValueError("a model failure cannot be attributed to a successful inference")
         if response.failure != failure.inference_failure:
