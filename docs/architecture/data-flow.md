@@ -62,7 +62,7 @@ flowchart TD
 2. **Case information consolidation.** Facts from the artifacts are consolidated into the case context. Each fact keeps its provenance and an information status.
 3. **Identification of missing or contradictory information.** The conversation component finds gaps and conflicts. Contradictory facts are kept side by side with their sources; neither is discarded.
 4. **Clarification, when appropriate.** A clarification request is raised. A supplied answer is added as a new input artifact and consolidation repeats.
-5. **Report section generation.** The orchestrator gives each agent explicitly defined context, and each agent returns a structured section result.
+5. **Report section generation.** The orchestrator gives each agent explicitly defined context, and each agent returns a structured section result. The shapes of both are the [agent contracts](contracts.md#agent-and-skill-contracts).
 6. **Report assembly.** Section results are combined into a structured report document.
 7. **Report export.** The structured document is serialized as JSON, PDF, or DOCX.
 

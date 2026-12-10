@@ -92,7 +92,7 @@ None of the capabilities in this section is currently available.
 
 ## Current Repository Status
 
-The repository contains a minimal code foundation, the [domain contracts](docs/architecture/contracts.md#domain-contracts) and [model abstraction contracts](docs/architecture/contracts.md#model-abstraction-contracts) with their tests, [draft experiment configurations](docs/architecture/configuration.md#preliminary-experimental-configurations), and the [architectural documentation](docs/architecture/overview.md) for the design that follows. The documentation describes the target architecture; none of its components is implemented. The contracts are immutable data representations and interfaces with structural validation and no workflow or inference behavior.
+The repository contains a minimal code foundation, the [domain](docs/architecture/contracts.md#domain-contracts), [model abstraction](docs/architecture/contracts.md#model-abstraction-contracts), and [agent and skill](docs/architecture/contracts.md#agent-and-skill-contracts) contracts with their tests, [draft experiment configurations](docs/architecture/configuration.md#preliminary-experimental-configurations), and the [architectural documentation](docs/architecture/overview.md) for the design that follows. The documentation describes the target architecture; none of its components is implemented. The contracts are immutable data representations and interfaces with structural validation and no workflow or inference behavior.
 
 | Component | Content |
 |---|---|
@@ -101,6 +101,9 @@ The repository contains a minimal code foundation, the [domain contracts](docs/a
 | `tests/domain/` | Pytest contract tests for the domain contracts, using synthetic data only |
 | `src/contracts/models/` | Model abstraction contracts: identity, messages, requested and effective parameters, capabilities, requests, responses, usage, failures, assignments, and the synchronous provider protocol |
 | `tests/contracts/models/` | Pytest contract tests for the model abstraction, using synthetic data and test-only stand-ins |
+| `src/contracts/skills/` | Skill contracts: versioned identity, declared inputs, declarative definitions, and the registry protocol |
+| `src/contracts/agents/` | Agent contracts: descriptors, assigned context, requests, results, failures, request-to-result validation, and the agent protocol |
+| `tests/contracts/agents/`, `tests/contracts/skills/` | Pytest contract tests for the agent and skill contracts, using synthetic data and test-only implementations |
 | `src/model_runner.py` | Local text generation with Hugging Face causal language models |
 | `src/utils.py` | Loading of the model configuration file |
 | `config/models.yaml` | Operational configuration: initial model list; not the final experimental selection |
@@ -118,7 +121,8 @@ The `config/` directory holds only the configuration needed to configure and exe
 Limitations of the current state:
 
 - No execution workflow or command-line interface is provided.
-- The only tests are the domain and model contract tests. They run locally and are not part of continuous integration. `src/model_runner.py` and `src/utils.py` have no tests.
+- No agent definition (`AGENT.md`), skill (`SKILL.md`), loader, or registry exists. The documented [Markdown formats](docs/architecture/contracts.md#declarative-definition-formats) are not read by anything.
+- The only tests are the contract tests. They run locally and are not part of continuous integration. `src/model_runner.py` and `src/utils.py` have no tests.
 - The experiment configurations are drafts with unresolved settings. Nothing loads or executes them.
 - Model loading and inference have not been validated, and compatibility between the pinned dependencies and the configured models has not been verified.
 
@@ -155,6 +159,25 @@ crime-reporting-agents/
 ├── src/
 │   ├── contracts/
 │   │   ├── __init__.py
+│   │   ├── agents/
+│   │   │   ├── __init__.py
+│   │   │   ├── _validation.py
+│   │   │   ├── agent.py
+│   │   │   ├── consistency.py
+│   │   │   ├── context.py
+│   │   │   ├── descriptor.py
+│   │   │   ├── enums.py
+│   │   │   ├── failures.py
+│   │   │   ├── requests.py
+│   │   │   └── results.py
+│   │   ├── skills/
+│   │   │   ├── __init__.py
+│   │   │   ├── _validation.py
+│   │   │   ├── definition.py
+│   │   │   ├── enums.py
+│   │   │   ├── identity.py
+│   │   │   ├── inputs.py
+│   │   │   └── registry.py
 │   │   └── models/
 │   │       ├── __init__.py
 │   │       ├── _validation.py
@@ -184,6 +207,20 @@ crime-reporting-agents/
 │   └── utils.py
 └── tests/
     ├── contracts/
+    │   ├── agents/
+    │   │   ├── synthetic_agents.py
+    │   │   ├── test_agent_consistency.py
+    │   │   ├── test_agent_context.py
+    │   │   ├── test_agent_descriptor.py
+    │   │   ├── test_agent_failures.py
+    │   │   ├── test_agent_protocol.py
+    │   │   ├── test_agent_request.py
+    │   │   └── test_agent_results.py
+    │   ├── skills/
+    │   │   ├── test_skill_definition.py
+    │   │   ├── test_skill_identity.py
+    │   │   ├── test_skill_inputs.py
+    │   │   └── test_skill_registry.py
     │   └── models/
     │       ├── test_assignments.py
     │       ├── test_capabilities.py
@@ -307,6 +344,12 @@ The model contract tests have the same requirements and use no model, SDK, or ne
 
 ```bash
 python -m pytest tests/contracts/models
+```
+
+### Running the Agent and Skill Contract Tests
+
+```bash
+python -m pytest tests/contracts/agents tests/contracts/skills
 ```
 
 ### Software Validation and Experimental Evaluation

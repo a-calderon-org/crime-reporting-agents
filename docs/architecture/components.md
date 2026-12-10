@@ -2,7 +2,7 @@
 
 This document defines the responsibility of each logical component and the dependency boundaries between them. For the overall picture and the status terminology, see [overview.md](overview.md). For the conceptual contracts exchanged between components, see [contracts.md](contracts.md).
 
-No component is operational today. The data contracts that components exchange for inputs, case information, clarification, conversation state, and report structure are implemented (see [contracts.md](contracts.md#domain-contracts)), as are the [model abstraction contracts](contracts.md#model-abstraction-contracts) of the inference boundary; the components themselves are **Planned**. Their status is given in [overview.md](overview.md#logical-components).
+No component is operational today. The data contracts that components exchange for inputs, case information, clarification, conversation state, and report structure are implemented (see [contracts.md](contracts.md#domain-contracts)), as are the [model abstraction contracts](contracts.md#model-abstraction-contracts) of the inference boundary and the [agent and skill contracts](contracts.md#agent-and-skill-contracts); the components themselves are **Planned**. Their status is given in [overview.md](overview.md#logical-components).
 
 ## Component Responsibilities
 
@@ -38,11 +38,14 @@ All three conform to one common execution contract.
 
 Each agent receives explicitly defined context, an assigned model reference, and assigned skills, and returns a structured section result. Specialization results from responsibilities, assigned context, instructions, and skills. The three agents do not form an implementation hierarchy.
 
+**Current state:** the common [agent contracts](contracts.md#agent-and-skill-contracts) exist. No agent definition or agent implementation exists.
+
 ### 7. Skills Registry and Declarative Skills
 
 - **Responsibility:** provide reusable, versioned, declarative skills stored as `SKILL.md` files, and resolve which skills are assigned to which agent in a run.
 - **Properties of a skill:** identifiable, versionable, reusable, independently configurable, associated with defined responsibilities and inputs, and traceable in execution records.
 - **Boundary:** skills are separate from agent implementation code. A skill cannot execute arbitrary code, access credentials, select providers, or modify experimental conditions. It is instruction content, not behavior.
+- **Current state:** the skill contracts and the `SkillRegistry` protocol exist. No registry, loader, or skill exists.
 
 ### 8. Model Gateway and Provider Abstraction
 
