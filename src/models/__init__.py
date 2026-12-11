@@ -2,8 +2,10 @@
 
 Loads and validates the versioned local model catalog and resolves explicitly
 requested, authorized models to snapshots in an existing local Hugging Face
-cache. It downloads nothing, loads no model and runs no inference; the future
-``LocalModelProvider`` is not part of this package yet.
+cache, and provides ``LocalModelProvider``, the single concrete
+``ModelProvider``. Importing this package downloads nothing, loads no model and
+imports no inference runtime: Transformers and PyTorch are imported lazily and
+only inside ``provider.py``, when a generation is executed.
 
 Depends on ``src.contracts``, the standard library and, for loading, PyYAML.
 """
@@ -17,6 +19,7 @@ from .configuration import (
     UnsupportedProviderError,
     load_model_catalog,
 )
+from .provider import LocalExecutionConfig, LocalModelProvider, Precision
 from .resolution import (
     CacheAccessError,
     DisabledModelError,
@@ -33,9 +36,12 @@ __all__ = [
     "DisabledModelError",
     "InvalidCacheLayoutError",
     "InvalidModelIdentityError",
+    "LocalExecutionConfig",
+    "LocalModelProvider",
     "ModelCatalogError",
     "ModelResolutionError",
     "OPERATIONAL_PROVIDER_ID",
+    "Precision",
     "SUPPORTED_SCHEMA_VERSION",
     "SnapshotNotFoundError",
     "UndeclaredModelError",
