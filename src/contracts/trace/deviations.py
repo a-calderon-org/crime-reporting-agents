@@ -14,9 +14,11 @@ from ..configuration import FactAccess
 from ..experiments import SeedApplication
 from ..models import InferenceOutcome, ModelReference, ParameterStatus
 from ..orchestration import (
+    ClarificationPolicy,
     DependencyCondition,
     FactProjection,
     FailurePropagationPolicy,
+    OrchestrationOutcome,
     OrchestrationPolicy,
     OrchestrationStrategy,
 )
@@ -226,6 +228,14 @@ def _orchestration(record: ExecutionRecord, configuration: AuthorizedConfigurati
         return
     if not same(orchestration.orchestrator, configuration.architecture.orchestrator):
         yield Deviation(_Code.ORCHESTRATOR_DIFFERS, orchestration.orchestrator.orchestrator_id)
+    # Only this contradiction is shown: the trace does not time clarification requests.
+    policy = configuration.architecture.execution_policy
+    if (
+        policy is not None
+        and policy.clarification_policy is ClarificationPolicy.PROCEED_WITH_UNRESOLVED_FACTS
+        and orchestration.outcome is OrchestrationOutcome.CLARIFICATION_REQUIRED
+    ):
+        yield Deviation(_Code.CLARIFICATION_POLICY_VIOLATED, record.identity.run_id)
     decided = [d.step_id for d in orchestration.decisions if d.step is not None]
     positions = [decided.index(a.step_id) for a in record.agents if a.step_id is not None]
     if positions != sorted(positions):

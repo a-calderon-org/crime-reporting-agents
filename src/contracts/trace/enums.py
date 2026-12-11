@@ -109,4 +109,5 @@ class DeviationCode(StrEnum):
     UNAUTHORIZED_FACT = "unauthorized_fact"
     AUTHORIZED_FACT_MISSING = "authorized_fact_missing"
     CLARIFICATION_LIMIT_EXCEEDED = "clarification_limit_exceeded"
+    CLARIFICATION_POLICY_VIOLATED = "clarification_policy_violated"
     BUDGET_EXCEEDED = "budget_exceeded"

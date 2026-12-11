@@ -840,6 +840,8 @@ A record rejects evidence that **contradicts itself**: another run, duplicate or
 
 The authorized execution policy is compared with the ordered agent executions. An execution is reported when an agent dependency is unmet by the executions before it, or, under `FAIL_FAST`, when it follows a partial or failed agent. A predecessor that is recorded nowhere counts as missing only with complete agent coverage, and one without an observed result is not treated as failed. The configuration is never changed to match what happened. An identifier alone does not reconstruct a configuration the record does not hold.
 
+An observed orchestration outcome of `CLARIFICATION_REQUIRED` under `PROCEED_WITH_UNRESOLVED_FACTS` is a demonstrated violation, reported against the run. The opposite case cannot be established: the trace holds clarification references, not their status when generation occurred. Under `WAIT_FOR_CLARIFICATION`, neither unresolved references, their absence, nor a successful generation shows compliance or violation. Detecting such a violation needs execution-time evidence that these contracts do not necessarily provide, so this is unavailable evidence, not a finding.
+
 ### Inference Roles
 
 | `ConsumerRole` | Authorized assignment |

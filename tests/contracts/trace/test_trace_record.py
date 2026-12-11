@@ -22,7 +22,7 @@ from synthetic_trace import (
     resources,
     section,
 )
-from synthetic_configuration import agent_assignment, limits, policy
+from synthetic_configuration import agent_assignment, conversation, limits, policy
 
 from src.contracts.agents import AgentFailure, AgentFailureCategory, AgentOutcome
 from src.contracts.configuration import ResourceDimension
@@ -35,6 +35,7 @@ from src.contracts.models import (
 )
 from src.contracts.orchestration import (
     AgentDependency,
+    ClarificationPolicy,
     DependencyCondition,
     FailurePropagationPolicy,
     OrchestrationFailure,
@@ -713,3 +714,73 @@ def test_continue_independent_permits_later_executions_but_keeps_dependencies():
     )
     assert breaches(subject, FAIL_FAST) == []
     assert breaches(subject, DEPENDENCY) == ["agent-request-2"]
+
+
+CLARIFICATION = "clarification_policy_violated"
+WAIT = ClarificationPolicy.WAIT_FOR_CLARIFICATION
+PROCEED = ClarificationPolicy.PROCEED_WITH_UNRESOLVED_FACTS
+ASKED = OrchestrationOutcome.CLARIFICATION_REQUIRED
+WAITING = {
+    "outcome": ExecutionOutcome.CLARIFICATION_REQUIRED,
+    "errors": (),
+    "clarification_request_ids": ("clar-1",),
+}
+
+
+def clarification_policy_of(chosen):
+    return authorized(
+        multi_agent(execution_policy=policy(clarification_policy=chosen)),
+        conversation=conversation(clarification_policy=chosen),
+    )
+
+
+def test_clarification_required_while_proceeding_is_a_policy_deviation():
+    subject = failed(
+        configuration=clarification_policy_of(PROCEED),
+        orchestration=orchestration(outcome=ASKED),
+        **WAITING,
+    )
+    unchanged = replace(subject)
+    assert breaches(subject, CLARIFICATION) == [RUN]
+    assert subject == unchanged
+    assert subject.outcome is ExecutionOutcome.CLARIFICATION_REQUIRED
+    assert subject.orchestration.outcome is ASKED
+    assert subject.clarification_request_ids == ("clar-1",)
+
+
+@pytest.mark.parametrize("orchestrated", [*OrchestrationOutcome, None])
+@pytest.mark.parametrize("chosen", list(ClarificationPolicy))
+def test_only_the_orchestration_outcome_shows_a_clarification_breach(chosen, orchestrated):
+    subject = failed(
+        configuration=clarification_policy_of(chosen),
+        orchestration=orchestration(outcome=orchestrated),
+    )
+    expected = [RUN] if (chosen, orchestrated) == (PROCEED, ASKED) else []
+    assert breaches(subject, CLARIFICATION) == expected
+
+
+def test_a_missing_policy_or_evidence_shows_no_clarification_breach():
+    unstated = authorized(multi_agent(execution_policy=None))
+    assert (
+        breaches(
+            failed(configuration=unstated, orchestration=orchestration(outcome=ASKED), **WAITING),
+            CLARIFICATION,
+        )
+        == []
+    )
+    for chosen in ClarificationPolicy:
+        unobserved = failed(configuration=clarification_policy_of(chosen), **WAITING)
+        assert breaches(unobserved, CLARIFICATION) == []
+
+
+@pytest.mark.parametrize("chosen", list(ClarificationPolicy))
+def test_unresolved_references_do_not_show_what_was_open_at_generation(chosen):
+    referenced = context(conversation_id="conversation-1", clarification_request_ids=("clar-1",))
+    subject = record(
+        configuration=clarification_policy_of(chosen),
+        orchestration=orchestration(),
+        contexts=(referenced,),
+        clarification_request_ids=("clar-1",),
+    )
+    assert subject.outcome is ExecutionOutcome.SUCCESS
+    assert breaches(subject, CLARIFICATION) == []
