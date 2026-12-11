@@ -13,7 +13,7 @@ The two are physically separate directories at the repository root. Nothing in `
 
 ## `config/` — Operational Configuration
 
-**Implemented today:** `config/models.yaml`, an initial list of models. It is not the final experimental selection. It is read by `src/utils.py`.
+**Implemented today:** `config/models.yaml`, an initial list of models. It is not the final experimental selection. It is read by the legacy `src/utils.py` loader, which applies no operational catalog validation. A validated local model catalog with pinned revisions is planned for CRA-38 (see [local-inference.md](local-inference.md)); this file is unchanged until then.
 
 | Location | Content | Read by |
 |---|---|---|

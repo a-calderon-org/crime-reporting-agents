@@ -1,3 +1,12 @@
-# Development and testing
+# Development, configuration validation and GPU-independent automated testing.
+# Python 3.11 baseline. This file deliberately excludes the local inference
+# runtime (Transformers, PyTorch, Accelerate): routine development and the
+# domain, contract and integration suites do not need them. These are direct
+# pins, not a fully locked dependency closure.
+#
+# Install: python3.11 -m venv .venv-dev && .venv-dev/bin/python -m pip install -r requirements-dev.txt
 pytest==9.1.1
 pytest-asyncio==1.4.0
+
+# Configuration validation. Same version as the Static Validation job.
+pyyaml==6.0.4
