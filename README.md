@@ -117,6 +117,7 @@ The repository contains a minimal code foundation, the [domain](docs/architectur
 | `src/contracts/errors/` | Error contracts: one structured error with origin, operation attribution, preserved component failures, and causes |
 | `src/contracts/trace/` | Execution trace contracts: identity, authorized configuration, software, inference, section, agent, orchestration, and context evidence, measurements, budget assessments, artifact references, outcomes, and the execution record |
 | `tests/contracts/trace/`, `tests/contracts/errors/` | Pytest contract tests for the trace and error contracts, using synthetic data |
+| `tests/integration/` | Pytest cross-contract integration tests: one synthetic case composed across the public contracts, using test-only stand-ins |
 | `src/model_runner.py` | Local text generation with Hugging Face causal language models |
 | `src/utils.py` | Loading of the model configuration file |
 | `config/models.yaml` | Operational configuration: initial model list; not the final experimental selection |
@@ -125,7 +126,7 @@ The repository contains a minimal code foundation, the [domain](docs/architectur
 | `profiles/` | Research artifacts: empty placeholder for future experimental model profiles |
 | `requirements.txt` | Dependencies for the two modules above |
 | `requirements-dev.txt` | Development and testing tools; Pytest runs the contract tests |
-| `.github/workflows/ci.yml` | Continuous integration: static validation only |
+| `.github/workflows/ci.yml` | Continuous integration: static validation and contract tests |
 | `.github/pull_request_template.md` | Standard Pull Request description |
 
 The `config/` directory holds only the configuration needed to configure and execute the system. No profile schema or profile processing exists yet.
@@ -137,7 +138,7 @@ Limitations of the current state:
 - No execution workflow or command-line interface is provided.
 - No orchestrator exists. Neither the deterministic nor the LLM-based strategy has been implemented or executed, and no experimental result has been produced.
 - No agent definition (`AGENT.md`), skill (`SKILL.md`), loader, or registry exists. The documented [Markdown formats](docs/architecture/contracts.md#declarative-definition-formats) are not read by anything.
-- The only tests are the contract tests. They run locally and are not part of continuous integration. `src/model_runner.py` and `src/utils.py` have no tests.
+- The only tests are the domain and contract tests and the cross-contract integration tests, all on synthetic data. They run locally and in continuous integration. They show that the contracts are structurally compatible, not that any operational component works: none exists. `src/model_runner.py` and `src/utils.py` have no tests.
 - The experiment, architecture, and budget declarations are drafts with unresolved settings. Nothing loads or executes them.
 - Model loading and inference have not been validated, and compatibility between the pinned dependencies and the configured models has not been verified.
 
@@ -378,14 +379,21 @@ crime-reporting-agents/
     │       ├── test_requests.py
     │       ├── test_responses.py
     │       └── test_usage.py
-    └── domain/
-        ├── test_artifacts.py
-        ├── test_case.py
-        ├── test_clarification.py
-        ├── test_conversation.py
-        ├── test_facts.py
-        ├── test_report.py
-        └── test_values.py
+    ├── domain/
+    │   ├── test_artifacts.py
+    │   ├── test_case.py
+    │   ├── test_clarification.py
+    │   ├── test_conversation.py
+    │   ├── test_facts.py
+    │   ├── test_report.py
+    │   └── test_values.py
+    └── integration/
+        ├── synthetic_integration.py
+        ├── test_contract_lifecycle.py
+        ├── test_error_propagation.py
+        ├── test_experiment_trace.py
+        ├── test_generation_contracts.py
+        └── test_input_conversation.py
 ```
 
 ## Development Language Policy
@@ -450,13 +458,17 @@ The [Development Language Policy](#development-language-policy) applies to branc
 
 ### Continuous Integration
 
-The [Continuous Integration](.github/workflows/ci.yml) workflow runs a single job, **Static Validation**, with read-only repository access and no secrets. It is triggered by:
+The [Continuous Integration](.github/workflows/ci.yml) workflow runs two independent jobs, **Static Validation** and **Contract Tests**, with read-only repository access and no secrets. It is triggered by:
 
 - Pull Requests targeting `main` (opened, synchronized, or reopened).
 - Pushes to `main`.
 - Manual dispatch, available once the workflow exists on the default branch.
 
-The job runs on `ubuntu-24.04` with Python 3.11 and installs only PyYAML 6.0.4. Python 3.11 is a provisional static-validation baseline, not the runtime requirement of the project.
+Both jobs run on `ubuntu-24.04` with Python 3.11, a provisional validation baseline rather than the runtime requirement of the project. Checkout does not persist credentials, and the actions are pinned to commit SHAs.
+
+#### Static Validation
+
+The job installs only PyYAML 6.0.4.
 
 | Check | What it verifies |
 |---|---|
@@ -467,18 +479,46 @@ The job runs on `ubuntu-24.04` with Python 3.11 and installs only PyYAML 6.0.4. 
 
 `config/models.yaml` must contain a non-empty `models` list. Each record needs non-empty string values for `name`, `provider`, and `model_id`, a Boolean `enabled`, and a unique `name`. The check does not prescribe which models are listed.
 
+#### Contract Tests
+
+The job installs Pytest 9.1.1 and its dependencies, pinned by hash, and none of the runtime requirements. pytest-asyncio is not installed because no test is asynchronous. Two separate steps run the suites, so each result is visible on its own in the log, and either failing fails the job:
+
+| Step | Command |
+|---|---|
+| Unit and Contract Tests | `python -m pytest tests/domain tests/contracts` |
+| Cross-Contract Integration Tests | `python -m pytest tests/integration` |
+
+The tests use synthetic data and test-only stand-ins. They need no network, credentials, GPU, model download, or inference.
+
+Both jobs are intended to be required status checks for `main`. Contract Tests will be added to the required checks only after the job has run successfully on `main`; until then only Static Validation is required.
+
 A newer run for the same Pull Request cancels the previous one. Runs for pushes to `main` and manual runs are never cancelled by later runs.
 
 Current limitations:
 
-- The workflow runs no tests, coverage, linting, or type checks. The contract tests are run locally.
-- Runtime requirements are not installed and no model is loaded. A passing run does not show that the modules import or run, or that the configured models exist or are compatible.
+- The workflow runs no coverage, linting, or type checks.
+- Runtime requirements are not installed and no model is loaded. A passing run does not show that `src/model_runner.py` or `src/utils.py` import or run, or that the configured models exist or are compatible.
+- Passing contract tests show structural compatibility of the contracts only. They do not show that any provider, agent, orchestrator, processor, handler, collector, or exporter works, since none exists.
 - The whitespace check covers only the compared range. A manual run compares the checked-out commit with its first parent.
 - The profile separation check covers only the `config/profiles/` location. Experimental profiles stored elsewhere under `config/` are left to review.
 
+### Running All Tests
+
+All tests need only Python 3.11 or later and Pytest (`requirements-dev.txt`). They do not load models or install runtime requirements. From the repository root, the two commands of the Contract Tests job are:
+
+```bash
+python -m pytest tests/domain tests/contracts
+```
+
+```bash
+python -m pytest tests/integration
+```
+
+The suites of each contract area can also be run on their own, as below.
+
 ### Running the Domain Tests
 
-The domain contract tests need only Python 3.11 or later and Pytest (`requirements-dev.txt`). They do not load models or install runtime requirements. From the repository root:
+From the repository root:
 
 ```bash
 python -m pytest tests/domain
@@ -530,9 +570,17 @@ python -m pytest tests/contracts/trace tests/contracts/errors
 
 The tests execute no model, create no report, and persist no record.
 
+### Running the Cross-Contract Integration Tests
+
+```bash
+python -m pytest tests/integration
+```
+
+The tests carry one synthetic case through the public contracts, from an original input artifact to the execution record, and check that each stage's evidence is accepted by the next and that contradictory or incomplete evidence is rejected or left unconfirmed. Every request, response, and record is written by hand: no input is processed, no conversation handled, no model executed, no report assembled, and no trace collected. See [contracts.md](docs/architecture/contracts.md#cross-contract-integration-tests).
+
 ### Software Validation and Experimental Evaluation
 
-Continuous integration checks software integrity only. It performs no report-quality evaluation, benchmarking, ablation studies, training, or inference. Experimental evaluation of generated reports, including their human review, is conducted independently and is separate from Pull Request review.
+Continuous integration checks software integrity and contract compatibility only. It performs no report-quality evaluation, benchmarking, ablation studies, training, or inference. Experimental evaluation of generated reports, including their human review, is conducted independently and is separate from Pull Request review.
 
 ## License
 

@@ -1,6 +1,6 @@
-# Static validation of software integrity only. This workflow does not install the
-# runtime requirements, import project modules, download or run models, or
-# evaluate generated reports.
+# Static validation of software integrity and synthetic contract tests. This
+# workflow does not install the runtime requirements, download or run models, or
+# evaluate generated reports. Only the Contract Tests job imports project modules.
 name: Continuous Integration
 
 on:
@@ -278,3 +278,47 @@ jobs:
               sys.exit(f"ERROR: configuration validation failed with {len(errors)} problem(s)")
           print(f"Validated {len(documents)} YAML file(s) under {CONFIG_DIR}/")
           PYTHON
+
+  contract-tests:
+    name: Contract Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        # actions/checkout v7.0.1
+        # https://github.com/actions/checkout/releases/tag/v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        # actions/setup-python v7.1.0
+        # https://github.com/actions/setup-python/releases/tag/v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Install test dependencies
+        # Pytest from requirements-dev.txt and its complete dependency closure, pinned
+        # by hash. pytest-asyncio is not installed: no contract test is asynchronous.
+        # The runtime requirements (Transformers, Accelerate, PyTorch) are not needed.
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/test-requirements.txt" <<'REQUIREMENTS'
+          pytest==9.1.1 --hash=sha256:37a86b45efb9a47a61a36449063e8e18d0cab3161329fc099eb21783169c4f0c
+          iniconfig==2.3.1 --hash=sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7
+          packaging==26.3 --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c
+          pluggy==1.7.0 --hash=sha256:7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec
+          pygments==2.21.0 --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9
+          REQUIREMENTS
+          python -I -m pip install --disable-pip-version-check --no-deps --only-binary=:all: \
+            --require-hashes --requirement "$RUNNER_TEMP/test-requirements.txt"
+          python -I -m pip check
+
+      - name: Unit and Contract Tests
+        run: python -m pytest tests/domain tests/contracts
+
+      - name: Cross-Contract Integration Tests
+        run: python -m pytest tests/integration

@@ -125,26 +125,27 @@ The repository contains a minimal foundation and the domain, model abstraction, 
 | `config/models.yaml` | Implemented | Initial operational model list; not the final experimental selection. |
 | `profiles/` | Implemented (empty) | Placeholder for future research profiles. No schema exists. |
 | `src/domain/` | Implemented | Immutable domain contracts for inputs, case information, clarification, conversation state, and report structure. Data and structural validation only; no behavior. See [contracts.md](contracts.md#domain-contracts). |
-| `tests/domain/` | Implemented | Contract tests for the domain entities, using synthetic data only. Run locally; not part of continuous integration. |
+| `tests/domain/` | Implemented | Contract tests for the domain entities, using synthetic data only. Run locally and by the Contract Tests CI job. |
 | `src/contracts/models/` | Implemented | Immutable model abstraction contracts and the synchronous `ModelProvider` protocol. No provider or adapter implements them. See [contracts.md](contracts.md#model-abstraction-contracts). |
-| `tests/contracts/models/` | Implemented | Contract tests for the model abstraction, using synthetic data and test-only stand-ins. Run locally; not part of continuous integration. |
+| `tests/contracts/models/` | Implemented | Contract tests for the model abstraction, using synthetic data and test-only stand-ins. Run locally and by the Contract Tests CI job. |
 | `src/contracts/skills/` | Implemented | Declarative skill identity, inputs, definitions, and the `SkillRegistry` protocol. No registry or skill exists. See [contracts.md](contracts.md#agent-and-skill-contracts). |
 | `src/contracts/agents/` | Implemented | Agent descriptors, assigned context, requests, results, failures, request-to-result validation, and the `Agent` protocol. No agent exists. |
-| `tests/contracts/agents/`, `tests/contracts/skills/` | Implemented | Contract tests using synthetic data and test-only implementations. Run locally; not part of continuous integration. |
+| `tests/contracts/agents/`, `tests/contracts/skills/` | Implemented | Contract tests using synthetic data and test-only implementations. Run locally and by the Contract Tests CI job. |
 | `src/contracts/orchestration/` | Implemented | Strategy-neutral orchestration contracts, request-to-result validation, and the `Orchestrator` and `OrchestrationTraceSink` protocols. No orchestrator or strategy exists, and none has been executed. See [contracts.md](contracts.md#orchestration-contracts). |
-| `tests/contracts/orchestration/` | Implemented | Contract tests using synthetic data and test-only implementations. Run locally; not part of continuous integration. |
+| `tests/contracts/orchestration/` | Implemented | Contract tests using synthetic data and test-only implementations. Run locally and by the Contract Tests CI job. |
 | `src/contracts/inputs/` | Implemented | Language policy, candidate observations, processing requests, results, and failures, request-to-result validation, and the `InputProcessor` protocol. No processor exists. See [contracts.md](contracts.md#input-and-conversation-contracts). |
 | `src/contracts/conversation/` | Implemented | Messages, history, clarification budget and termination, snapshots, requests, results, progression and request-to-result validation, and the `ConversationHandler` protocol. No handler exists. |
-| `tests/contracts/inputs/`, `tests/contracts/conversation/` | Implemented | Contract tests using synthetic data and test-only stand-ins. Run locally; not part of continuous integration. |
+| `tests/contracts/inputs/`, `tests/contracts/conversation/` | Implemented | Contract tests using synthetic data and test-only stand-ins. Run locally and by the Contract Tests CI job. |
 | `src/contracts/configuration/` | Implemented | Model catalog, architecture variants, context, budgets, compatibility, and conversation conditions. See [contracts.md](contracts.md#configuration-and-experiment-contracts). |
 | `src/contracts/experiments/` | Implemented | Experiment definitions, conditions, comparisons, seeds, and synthetic dataset references. No runner exists. |
-| `tests/contracts/configuration/`, `tests/contracts/experiments/` | Implemented | Contract tests using synthetic data. Run locally; not part of continuous integration. |
+| `tests/contracts/configuration/`, `tests/contracts/experiments/` | Implemented | Contract tests using synthetic data. Run locally and by the Contract Tests CI job. |
 | `src/contracts/errors/` | Implemented | Common structured error with origin, attribution, preserved component failures, and causal references. See [contracts.md](contracts.md#execution-trace-and-error-contracts). |
 | `src/contracts/trace/` | Implemented | Execution record, evidence contracts, measurements, budget assessments, artifact references, and consistency checks. No collector or storage exists. |
-| `tests/contracts/trace/`, `tests/contracts/errors/` | Implemented | Contract tests using synthetic data. Run locally; not part of continuous integration. |
+| `tests/contracts/trace/`, `tests/contracts/errors/` | Implemented | Contract tests using synthetic data. Run locally and by the Contract Tests CI job. |
+| `tests/integration/` | Implemented | Cross-contract integration tests: one synthetic case composed across all contract packages. Structural compatibility only; no operational component is exercised. Run locally and by the Contract Tests CI job. See [contracts.md](contracts.md#cross-contract-integration-tests). |
 | `config/experiments/` | Draft declarations | Three preliminary experiment configurations. Nothing loads or executes them. See [configuration.md](configuration.md#preliminary-experimental-configurations). |
 | `config/architectures/`, `config/budgets/` | Draft declarations | Three architecture variants and two budget modes with open decisions. Nothing loads them. |
-| `.github/workflows/ci.yml` | Implemented | Static validation only. |
+| `.github/workflows/ci.yml` | Implemented | Static Validation and Contract Tests jobs. Contract Tests is not yet a required status check. |
 | Architectural documentation | Implemented (this directory) | Describes the target architecture. It is documentation, not code. |
 | Everything else in the component table above | Not implemented | See the statuses in the table. |
 
