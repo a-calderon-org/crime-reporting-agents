@@ -171,9 +171,21 @@ Each run produces an execution record. The record is the means by which a result
 - **No secrets.** Records contain no credentials, API keys, authentication tokens, or operational secrets.
 - **One-way emission.** Generation components write records. They do not read records back to alter behavior.
 
-The exact record schema is defined in a later work item and is not fixed here. Records will also need the identity and version of the experiment and its condition, which the experiment contracts provide. Storage of experiment artifacts is not defined.
+The record is implemented as a contract: see [execution trace and error contracts](contracts.md#execution-trace-and-error-contracts). It separates the authorized conditions from what was requested, what took effect, what deviated, and what is unavailable, and it keeps metadata rather than prompts or generated text. Inference is attributed to report generation, coordination, input processing, or conversation handling, so end-to-end resources can be distinguished from the generation scope that budgets limit. Token totals may rest on per-call measurements or on independent aggregates. Technical success establishes that every required section was produced; it is not experimental compliance, so analyses must also examine deviations, unavailable evidence, and budget assessments, where a token limit stays unconfirmed when the measurement scope is unknown. Nothing collects or stores records yet.
 
-The [model abstraction contracts](contracts.md#model-abstraction-contracts) already represent, per inference, the requested and effective model identity and parameters, unsupported, adjusted, and unconfirmed conditions, the original output, outcome and finish reason, and token and duration measurements with their provenance and scope. Nothing stores them yet.
+### Future Storage Organization
+
+Status: **Planned: later phases**. Nothing below is implemented.
+
+```text
+results/<experiment_id>/<condition_id>/<run_id>/
+```
+
+- A successful run with one selected export format holds the report document and `metadata.json`.
+- A failed run keeps its metadata even without a report document; a partial run may keep the outputs it has.
+- An experiment-level `index.jsonl` may be derived from the run records. It is never a second authoritative source of their metadata.
+
+The contracts do not depend on this layout or on any storage backend: no path is an execution identity, and artifact references are logical names.
 
 ## Research Artifacts
 
