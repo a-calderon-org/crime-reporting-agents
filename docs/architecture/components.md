@@ -143,6 +143,10 @@ Notes on reading the graph:
 - Evaluation has no inbound arrow from any generation component, and no generation component has an arrow to evaluation. Evaluation reads artifacts through the trace and artifact contracts.
 - The trace and error contracts are part of `CON`. Records flow out of generation; no component reads them back, and the orchestration package keeps its own minimal `OrchestrationTraceSink` without depending on them.
 
+### Verified Dependencies Within the Contracts
+
+Only `CON` is implemented, so only its internal dependencies can be verified today. A static inspection of the imports under `src/` (CRA-35) shows an acyclic graph in which `src.domain` imports no other project module, the skill contracts import none, the trace contracts are imported by no other package, and no contract imports `src/model_runner.py`, `src/utils.py`, a provider SDK, or anything outside the Python standard library. Rules 1 to 12 above that concern operational components remain design commitments until those components exist.
+
 ## Component Interaction Summary
 
 | From | To | Through |

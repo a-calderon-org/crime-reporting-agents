@@ -922,6 +922,31 @@ Validation does not show that every operation was recorded, that a value or decl
 python -m pytest tests/contracts/trace tests/contracts/errors
 ```
 
+## Cross-Contract Integration Tests
+
+Status: **Implemented** (Phase 02, work item CRA-35) in `tests/integration/`. The per-package tests above check each contract on its own; these tests check that the packages fit together. One synthetic case is composed only through the public contracts and their validators: an original audio artifact and its derived transcript, the case context and conversation built from them, an authorized experimental condition, the orchestration request derived from it, agent requests with simulated inference responses, the resulting sections and report document, and the execution record and structured errors.
+
+| Objective | Covered in |
+|---|---|
+| INT-01 Input and domain | `test_input_conversation.py` |
+| INT-02 Domain and conversation | `test_input_conversation.py` |
+| INT-03 Configuration and orchestration | `test_generation_contracts.py` |
+| INT-04 Orchestration, agent and model | `test_generation_contracts.py` |
+| INT-05 Agent and skill | `test_generation_contracts.py` |
+| INT-06 Agent and report | `test_generation_contracts.py` |
+| INT-07 Experiment and execution trace | `test_experiment_trace.py` |
+| INT-08 Component failure and structured error | `test_error_propagation.py` |
+| INT-09 Inference usage and budget | `test_experiment_trace.py` |
+| INT-10 Cross-contract lifecycle | `test_contract_lifecycle.py` |
+
+Each objective has accepted and rejected cases. The lifecycle covers a successful run, a partial run whose failure is attributed from inference to agent to orchestration, a waiting clarification policy, and contradictory trace references.
+
+The scenario is a test-only composition, not a generation pipeline. It adds no production code and exercises no provider, agent, orchestrator, processor, handler, assembler, exporter, runner, or collector, since none exists. Passing shows that the contracts accept and reject the same evidence consistently at their boundaries; it does not show that operational components will produce such evidence. The accepted limitations of each contract still apply.
+
+```bash
+python -m pytest tests/integration
+```
+
 ## Report Structure and Export Contracts
 
 Status: **Implemented** for the structured representation (`ReportSection`, `ReportDocument`; see [Domain Contracts](#domain-contracts)); **Planned: later phases** for assembly and serialization.
