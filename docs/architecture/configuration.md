@@ -13,11 +13,13 @@ The two are physically separate directories at the repository root. Nothing in `
 
 ## `config/` — Operational Configuration
 
-**Implemented today:** `config/models.yaml`, an initial list of models. It is not the final experimental selection. It is read by the legacy `src/utils.py` loader, which applies no operational catalog validation. A validated local model catalog with pinned revisions is planned for CRA-38 (see [local-inference.md](local-inference.md)); this file is unchanged until then.
+**Implemented today:** `config/models.yaml` is the versioned local model catalog (schema version 1) with pinned model revisions. It is loaded and validated by `src.models.load_model_catalog` into the existing `ModelCatalog` contracts; see [local-inference.md](local-inference.md#local-model-catalog) for the schema, the validation rules, and snapshot resolution. The three models are integration candidates, not the final experimental selection. The legacy `src/utils.py` loader still reads the same file, but it applies no operational catalog validation and is not authorized for new experimental executions.
+
+The file keeps the `models`, `name`, `provider`, `model_id`, and `enabled` fields of the earlier structure and adds `schema_version`, `catalog_id`, `version`, and a per-model `revision`. The file contains no filesystem path: the local cache root is supplied explicitly by the caller. Any change to the catalog contents requires an explicitly updated `version`.
 
 | Location | Content | Read by |
 |---|---|---|
-| `config/models.yaml` | Initial model list | `src/utils.py` |
+| `config/models.yaml` | Versioned local model catalog | `src/models/` (operational); `src/utils.py` (legacy, unvalidated) |
 | `config/experiments/` | [Preliminary experimental configurations](#preliminary-experimental-configurations) | Nothing |
 | `config/architectures/` | Draft declaration of each [architecture variant](architecture-variants.md) | Nothing |
 | `config/budgets/` | Draft [equivalent and natural budgets](computational-budgets.md) | Nothing |

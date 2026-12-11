@@ -119,18 +119,22 @@ The repository contains a minimal code foundation, the [domain](docs/architectur
 | `src/contracts/trace/` | Execution trace contracts: identity, authorized configuration, software, inference, section, agent, orchestration, and context evidence, measurements, budget assessments, artifact references, outcomes, and the execution record |
 | `tests/contracts/trace/`, `tests/contracts/errors/` | Pytest contract tests for the trace and error contracts, using synthetic data |
 | `tests/integration/` | Pytest cross-contract integration tests: one synthetic case composed across the public contracts, using test-only stand-ins |
-| `src/model_runner.py` | Local text generation with Hugging Face causal language models |
+| `src/models/` | Operational local model catalog: strict loading of `config/models.yaml` into the `ModelCatalog` contracts and exact, read-only resolution of authorized models to local Hugging Face cache snapshots. No provider, model loading, or inference. See [local-inference.md](docs/architecture/local-inference.md#local-model-catalog) |
+| `tests/models/` | Pytest tests of the local model catalog, using synthetic catalogs and temporary synthetic cache directories only |
+| `src/model_runner.py` | Legacy local text generation with Hugging Face causal language models; not authorized for new experimental executions (see below) |
 | `src/utils.py` | Loading of the model configuration file |
-| `config/models.yaml` | Operational configuration: initial model list; not the final experimental selection |
+| `config/models.yaml` | Operational configuration: versioned local model catalog (schema version 1) with pinned revisions; the three models are integration candidates, not the final experimental selection |
 | `config/experiments/` | Draft, non-executable declarations: `controlled_benchmark.yaml` (shared conditions), `temperature_sensitivity.yaml` (explicit temperature conditions), `model_optimized_benchmark.yaml` (per-model selection, unresolved) |
 | `config/architectures/`, `config/budgets/` | Draft, non-executable declarations of the architecture variants and budget modes |
 | `profiles/` | Research artifacts: empty placeholder for future experimental model profiles |
 | `requirements.txt` | Provisional local inference runtime (Transformers, PyTorch, Accelerate, PyYAML); candidate versions, not experimentally verified, not installed by CI |
 | `requirements-dev.txt` | Development and GPU-independent testing: Pytest, pytest-asyncio, PyYAML |
-| `.github/workflows/ci.yml` | Continuous integration: static validation and contract tests |
+| `.github/workflows/ci.yml` | Continuous integration: static validation, and contract and model tests |
 | `.github/pull_request_template.md` | Standard Pull Request description |
 
 The `config/` directory holds only the configuration needed to configure and execute the system. No profile schema or profile processing exists yet.
+
+The operational model catalog in `src/models/` is the only authorized way to select local models. `src/model_runner.py` and `src/utils.py` are **not authorized for new experimental executions**: their direct model loading does not establish local-only execution, and they do not enforce the catalog policy. They remain unchanged and pending verified replacement and controlled retirement (CRA-43). New operational components must use the validated catalog and the future `LocalModelProvider`. This does not technically prevent other source paths from accessing the network.
 
 `src/model_runner.py` and `src/utils.py` **do not constitute a multi-agent system**. They are a legacy technical reference, to be replaced under the [controlled replacement strategy](docs/architecture/local-inference.md#legacy-replacement-strategy). The contracts define data and interfaces only: they contain no agent, orchestrator or orchestration strategy, model adapter, input processor, conversation handler, audio or document extraction, trace collection, persistence, serialization, or report export.
 
@@ -139,7 +143,8 @@ Limitations of the current state:
 - No execution workflow or command-line interface is provided.
 - No orchestrator exists. Neither the deterministic nor the LLM-based strategy has been implemented or executed, and no experimental result has been produced.
 - No agent definition (`AGENT.md`), skill (`SKILL.md`), loader, or registry exists. The documented [Markdown formats](docs/architecture/contracts.md#declarative-definition-formats) are not read by anything.
-- The only tests are the domain and contract tests and the cross-contract integration tests, all on synthetic data. They run locally and in continuous integration. They show that the contracts are structurally compatible, not that any operational component works: none exists. `src/model_runner.py` and `src/utils.py` have no tests.
+- The tests are the domain and contract tests, the cross-contract integration tests, and the model catalog tests, all on synthetic data. They run locally and in continuous integration. The contract and integration tests show only that the contracts are structurally compatible. The model tests cover the catalog loader and snapshot resolver, not model loading or inference. `src/model_runner.py` and `src/utils.py` have no tests.
+- The local model catalog and snapshot resolution exist ([local-inference.md](docs/architecture/local-inference.md#local-model-catalog)). `LocalModelProvider`, generation parameter handling, model loading, lifecycle management, and inference measurements do not.
 - The experiment, architecture, and budget declarations are drafts with unresolved settings. Nothing loads or executes them.
 - Model loading and inference have not been validated, and compatibility between the pinned dependencies and the configured models has not been verified.
 
@@ -316,9 +321,20 @@ crime-reporting-agents/
 │   │   ├── facts.py
 │   │   ├── report.py
 │   │   └── values.py
+│   ├── models/
+│   │   ├── __init__.py
+│   │   ├── configuration.py
+│   │   └── resolution.py
 │   ├── model_runner.py
 │   └── utils.py
 └── tests/
+    ├── models/
+    │   ├── conftest.py
+    │   ├── synthetic_models.py
+    │   ├── test_boundaries.py
+    │   ├── test_configuration.py
+    │   ├── test_repository_catalog.py
+    │   └── test_resolution.py
     ├── contracts/
     │   ├── agents/
     │   │   ├── synthetic_agents.py
@@ -479,20 +495,21 @@ The job installs only PyYAML 6.0.4.
 | Python compilation | Every Python file under `src/` compiles without being imported, executed, or written as bytecode; at least one must exist |
 | YAML configuration | YAML files under `config/` load safely, and `config/models.yaml` is well formed |
 
-`config/models.yaml` must contain a non-empty `models` list. Each record needs non-empty string values for `name`, `provider`, and `model_id`, a Boolean `enabled`, and a unique `name`. The check does not prescribe which models are listed.
+`config/models.yaml` is validated against the versioned catalog schema (version 1): exactly the fields `schema_version`, `catalog_id`, `version`, and `models`; a non-empty `models` list whose records have exactly `name`, `provider`, `model_id`, `revision`, and `enabled`; provider `huggingface`; a `namespace/repository` model identifier; a full 40-character lowercase hexadecimal `revision`; a Boolean `enabled`; and unique aliases and model references. Anchors, aliases, merge keys, explicit tags, and ambiguous Boolean spellings (`yes`, `no`, `on`, `off`) are rejected in this file only; other `config/` files keep the safe-loading and duplicate-key checks. The check imports no project module and does not prescribe which models are listed.
 
 #### Contract Tests
 
-The job installs Pytest 9.1.1 and its dependencies, pinned by hash, and none of the runtime requirements. pytest-asyncio is not installed because no test is asynchronous. Two separate steps run the suites, so each result is visible on its own in the log, and either failing fails the job:
+The job installs Pytest 9.1.1, its dependencies, and PyYAML 6.0.4 (needed by the model catalog loader), all pinned by hash, and none of the runtime requirements. pytest-asyncio is not installed because no test is asynchronous. Three separate steps run the suites, so each result is visible on its own in the log, and either failing fails the job:
 
 | Step | Command |
 |---|---|
 | Unit and Contract Tests | `python -m pytest tests/domain tests/contracts` |
 | Cross-Contract Integration Tests | `python -m pytest tests/integration` |
+| Model Tests | `python -m pytest tests/models` |
 
-The tests use synthetic data and test-only stand-ins. They need no network, credentials, GPU, model download, or inference.
+The tests use synthetic data, temporary synthetic cache directories, and test-only stand-ins. They need no network, credentials, GPU, model download, model weights, or inference.
 
-Both jobs are required status checks for `main`: **Static Validation** and **Contract Tests**. Strict up-to-date checks are enabled, so a Pull Request branch must be current with `main`. Both checks protect `main` through the repository ruleset `Protect main`. Structural contract verification (these jobs) is distinct from future operational model tests and from controlled functional inference on the experimental workstation, neither of which is verified yet.
+Both jobs are required status checks for `main`: **Static Validation** and **Contract Tests**. Strict up-to-date checks are enabled, so a Pull Request branch must be current with `main`. Both checks protect `main` through the repository ruleset `Protect main`. Structural contract verification and the catalog tests (these jobs) are distinct from functional model loading and from controlled functional inference on the experimental workstation, neither of which is verified yet.
 
 A newer run for the same Pull Request cancels the previous one. Runs for pushes to `main` and manual runs are never cancelled by later runs.
 
@@ -518,7 +535,7 @@ python3.11 -m venv .venv-dev
 
 ### Running All Tests
 
-All tests need only Python 3.11 or later and the packages in `requirements-dev.txt`. They do not load models or install runtime requirements. From the repository root, the two commands of the Contract Tests job are:
+All tests need only Python 3.11 or later and the packages in `requirements-dev.txt`. They do not load models or install runtime requirements. From the repository root, the three commands of the Contract Tests job are:
 
 ```bash
 python -m pytest tests/domain tests/contracts
@@ -526,6 +543,10 @@ python -m pytest tests/domain tests/contracts
 
 ```bash
 python -m pytest tests/integration
+```
+
+```bash
+python -m pytest tests/models
 ```
 
 The suites of each contract area can also be run on their own, as below.
@@ -536,6 +557,14 @@ From the repository root:
 
 ```bash
 python -m pytest tests/domain
+```
+
+### Running the Model Catalog Tests
+
+The model catalog tests need PyYAML (from `requirements-dev.txt`), use only synthetic catalogs and temporary cache directories, and block network access:
+
+```bash
+python -m pytest tests/models
 ```
 
 ### Running the Model Contract Tests

@@ -146,7 +146,7 @@ The repository contains a minimal foundation and the domain, model abstraction, 
 | `config/experiments/` | Draft declarations | Three preliminary experiment configurations. Nothing loads or executes them. See [configuration.md](configuration.md#preliminary-experimental-configurations). |
 | `config/architectures/`, `config/budgets/` | Draft declarations | Three architecture variants and two budget modes with open decisions. Nothing loads them. |
 | `.github/workflows/ci.yml` | Implemented | Static Validation and Contract Tests jobs. Both are required status checks for `main`. |
-| [Local inference foundation](local-inference.md) | Documented, not implemented | Approved Phase 03 design, environments, dependency status, and replacement strategy. Provisional runtime dependencies are declared in `requirements.txt` and not yet verified. |
+| [Local inference foundation](local-inference.md) | Local model catalog implemented; provider not implemented | Approved Phase 03 design, environments, dependency status, replacement strategy, and the implemented local model catalog (`src/models/`). `LocalModelProvider` does not exist. Provisional runtime dependencies are declared in `requirements.txt` and not yet verified. |
 | Architectural documentation | Implemented (this directory) | Describes the target architecture. It is documentation, not code. |
 | Everything else in the component table above | Not implemented | See the statuses in the table. |
 
