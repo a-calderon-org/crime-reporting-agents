@@ -1,15 +1,22 @@
+schema_version: 1
+catalog_id: local_model_catalog
+version: "1.0.0"
+
 models:
   - name: gemma_2b
     provider: huggingface
     model_id: google/gemma-2-2b-it
+    revision: "299a8560bedf22ed1c72a8a11e7dce4a7f9f51f8"
     enabled: true
 
   - name: mistral
     provider: huggingface
     model_id: mistralai/Mistral-7B-Instruct-v0.3
+    revision: "c170c708c41dac9275d15a8fff4eca08d52bab71"
     enabled: true
 
   - name: llama_3_2
     provider: huggingface
     model_id: meta-llama/Llama-3.2-3B-Instruct
+    revision: "0cb88a4f764b7a12671c53f0838cd831a0843b95"
     enabled: true
