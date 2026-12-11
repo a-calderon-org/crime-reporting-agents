@@ -168,7 +168,7 @@ def _check_required_artifact(artifact: Path, blobs: Path) -> None:
                 f"the required artifact {REQUIRED_ARTIFACT!r} cannot be accessed "
                 f"({type(error).__name__})"
             ) from None
-        blobs_dir = _resolve(blobs, "blobs directory", require_dir=True)
+        blobs_dir = _contained(blobs.parent, blobs.name, "blobs directory")
         if not target.is_relative_to(blobs_dir):
             raise InvalidCacheLayoutError(
                 f"the required artifact {REQUIRED_ARTIFACT!r} links outside the repository blobs"

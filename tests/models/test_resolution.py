@@ -354,3 +354,20 @@ def test_real_permission_denied_on_the_snapshots_directory(cache):
             resolve_local_snapshot(CATALOG, MODEL, cache)
     finally:
         snapshots.chmod(stat.S_IRWXU)
+
+
+def test_redirected_blobs_directory_is_rejected(cache, tmp_path):
+    # Valid repository, snapshot and exact revision; config.json is a readable regular
+    # file reached through a blobs directory that was independently redirected outside.
+    snapshot = make_snapshot(cache, MODEL_ID, REV_A)
+    repo = repository_dir(cache, MODEL_ID)
+    (repo / "blobs").rmdir()
+    external = tmp_path / "external-blobs"
+    external.mkdir()
+    (external / "config-blob").write_text("{}", encoding="utf-8")
+    symlink(repo / "blobs", external)
+    (snapshot / "config.json").unlink()
+    symlink(snapshot / "config.json", Path("..") / ".." / "blobs" / "config-blob")
+    assert (snapshot / "config.json").read_text(encoding="utf-8") == "{}"
+    with pytest.raises(InvalidCacheLayoutError, match="escapes"):
+        resolve_local_snapshot(CATALOG, MODEL, cache)

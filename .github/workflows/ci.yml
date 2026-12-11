@@ -259,6 +259,17 @@ jobs:
               return None
 
 
+          def identifier_problem(value):
+              """The contract conditions for identifiers, or None."""
+              if not isinstance(value, str) or not value:
+                  return "must be a non-empty string"
+              if value != value.strip():
+                  return "must not have surrounding whitespace"
+              if not value.isprintable():
+                  return "must contain only printable characters"
+              return None
+
+
           def validate_models(documents):
               if len(documents) != 1 or not isinstance(documents[0], dict):
                   return ["the file must contain a single top-level mapping"]
@@ -275,9 +286,9 @@ jobs:
               if "schema_version" in document and (type(version) is not int or version != 1):
                   problems.append("'schema_version' must be the integer 1")
               for field in ("catalog_id", "version"):
-                  value = document.get(field)
-                  if field in document and not (isinstance(value, str) and value.strip()):
-                      problems.append(f"'{field}' must be a non-empty string")
+                  problem = identifier_problem(document.get(field))
+                  if field in document and problem:
+                      problems.append(f"'{field}' {problem}")
 
               models = document.get("models")
               if not isinstance(models, list) or not models:
@@ -299,6 +310,10 @@ jobs:
                       value = record.get(field)
                       if field in record and not (isinstance(value, str) and value.strip()):
                           problems.append(f"{label}: '{field}' must be a non-empty string")
+                  if "name" in record and isinstance(record["name"], str) and record["name"].strip():
+                      problem = identifier_problem(record["name"])
+                      if problem:
+                          problems.append(f"{label}: 'name' {problem}")
                   if "enabled" in record and not isinstance(record["enabled"], bool):
                       problems.append(f"{label}: 'enabled' must be a Boolean")
 

@@ -150,7 +150,11 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 def _parse_single_document(text: str) -> Any:
     try:
         _reject_unsafe_syntax(text)
-        document = yaml.load(text, Loader=_UniqueKeyLoader)
+        try:
+            document = yaml.load(text, Loader=_UniqueKeyLoader)
+        except ValueError:
+            # Implicit scalar construction can fail, e.g. a timestamp with an impossible date.
+            raise CatalogConfigurationError("invalid YAML scalar value") from None
     except CatalogConfigurationError:
         raise
     except yaml.YAMLError as error:

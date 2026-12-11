@@ -308,3 +308,81 @@ def test_loader_resolves_nothing_and_leaves_the_directory_unchanged(tmp_path):
     load_model_catalog(path)
     assert sorted(p.name for p in tmp_path.iterdir()) == before
     assert isinstance(path, Path)
+
+
+# --- Review corrections: identifier consistency and YAML scalar construction ---------
+
+CI_WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
+
+
+def run_static_validation(tmp_path, text):
+    """Run the actual inline YAML validation step of the workflow on ``text``."""
+    import subprocess
+    import sys
+
+    import yaml
+
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+    step = next(
+        step for step in workflow["jobs"]["static-validation"]["steps"]
+        if step["name"] == "Validate YAML configuration"
+    )
+    script = step["run"].split("<<'PYTHON'\n", 1)[1].rsplit("PYTHON", 1)[0]
+    (tmp_path / "config").mkdir(exist_ok=True)
+    (tmp_path / "config" / "models.yaml").write_text(text, encoding="utf-8")
+    (tmp_path / "validate.py").write_text(script, encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, "-I", "-B", "validate.py"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+
+
+def identifier_catalog(field, value):
+    header = {"catalog_id": "test_catalog", "version": "1.0.0"}
+    name = "alpha"
+    if field == "name":
+        name = value
+    else:
+        header[field] = value
+    head = f"schema_version: 1\ncatalog_id: {header['catalog_id']}\nversion: {header['version']}"
+    return catalog_text(model_record(name=name), header=head)
+
+
+INVALID_IDENTIFIERS = [
+    ('" padded"', "surrounding whitespace"),
+    ('"padded "', "surrounding whitespace"),
+    ('"\\talpha"', "surrounding whitespace"),
+    ('"al\\x07pha"', "printable"),
+    ('"al\\u200bpha"', "printable"),
+]
+
+
+@pytest.mark.parametrize("field", ["catalog_id", "version", "name"])
+@pytest.mark.parametrize("value, message", INVALID_IDENTIFIERS)
+def test_loader_and_static_validation_reject_the_same_identifiers(tmp_path, field, value, message):
+    text = identifier_catalog(field, value)
+    with pytest.raises(CatalogConfigurationError):
+        load(tmp_path, text)
+    result = run_static_validation(tmp_path, text)
+    assert result.returncode != 0, result.stdout
+    assert message in result.stdout
+
+
+@pytest.mark.parametrize("field", ["catalog_id", "version", "name"])
+def test_loader_and_static_validation_accept_printable_identifiers(tmp_path, field):
+    text = identifier_catalog(field, '"Valid-id_1.0"')
+    load(tmp_path, text)
+    result = run_static_validation(tmp_path, text)
+    assert result.returncode == 0, result.stdout
+
+
+def test_invalid_implicit_timestamp_raises_the_documented_exception(tmp_path):
+    header = 'schema_version: 1\ncatalog_id: c\nversion: 2026-02-30'
+    with pytest.raises(CatalogConfigurationError, match="invalid YAML scalar value"):
+        load(tmp_path, catalog_text(model_record(), header=header))
+
+
+def test_valid_implicit_timestamp_is_still_a_type_error_not_a_crash(tmp_path):
+    header = 'schema_version: 1\ncatalog_id: c\nversion: 2026-02-28'
+    with pytest.raises(CatalogConfigurationError, match="version must be a string"):
+        load(tmp_path, catalog_text(model_record(), header=header))
