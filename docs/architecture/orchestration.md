@@ -36,7 +36,7 @@ The architecture:
 - Treats the strategy as an experimental variable selected by configuration. See [experimental-architecture.md](experimental-architecture.md).
 - Applies the same traceability to both strategies, including the decisions an LLM-based orchestrator makes.
 
-A model used by an LLM-based orchestrator is reached through the same model gateway contract as an agent's model, and is recorded in the execution record in the same way.
+A model used by an LLM-based orchestrator is reached through the same `ModelProvider` boundary as an agent's model, and is recorded in the execution record in the same way.
 
 ## Orchestration Boundary
 
@@ -73,7 +73,7 @@ sequenceDiagram
     participant O as Orchestrator
     participant C as Case context
     participant A as Agent
-    participant G as Model gateway
+    participant G as Model provider
     participant R as Report assembly
     participant T as Trace
 

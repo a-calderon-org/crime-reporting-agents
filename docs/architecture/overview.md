@@ -55,8 +55,8 @@ The components operate within a **single Python process** and call one another t
 | 5 | Development Agent | Produces the main narrative section | Agent contract implemented; later phases (agent) |
 | 6 | Conclusion Agent | Produces the closing section | Agent contract implemented; later phases (agent) |
 | 7 | Skills registry and declarative skills | Supplies versioned `SKILL.md` instructions to agents | Skill contracts implemented; later phases (registry and skills) |
-| 8 | Model gateway and provider abstraction | Single inference boundary used by agents | Model abstraction contracts implemented; later phases (gateway) |
-| 9 | Local and remote model adapters | Isolate provider-specific details | Planned: later phases. `src/model_runner.py` is a technical reference only |
+| 8 | Model provider boundary | Single inference boundary used by agents: the `ModelProvider` protocol | Model abstraction contracts implemented |
+| 9 | Local model provider | One concrete `ModelProvider`, `LocalModelProvider`, running Transformers and PyTorch locally | Approved design for Phase 03; not implemented. `src/model_runner.py` is a legacy reference only. See [local-inference.md](local-inference.md) |
 | 10 | Report assembly and export | Combines sections into a report and serializes it as JSON, PDF, or DOCX | Report structure contracts implemented; later phases (assembly and export) |
 | 11 | Experimental execution infrastructure | Runs configured experiments and benchmarks | Configuration and experiment contracts implemented; draft declarations; later phases (runner) |
 | 12 | Independent evaluation and human review | Assesses generated artifacts outside the generation workflow | Planned: later phases |
@@ -75,15 +75,15 @@ flowchart LR
         ORCH["Central orchestrator"]
         AGENTS["Introduction, Development,<br/>and Conclusion agents"]
         SKILLS["Skills registry<br/>and declarative skills"]
-        GW["Model gateway"]
-        ADAPT["Local and remote<br/>model adapters"]
+        PB["ModelProvider<br/>boundary"]
+        LOCAL["LocalModelProvider<br/>(approved design)"]
         ASM["Report assembly<br/>and export"]
         IN --> CTX
         CTX --> ORCH
         ORCH --> AGENTS
         AGENTS --> SKILLS
-        AGENTS --> GW
-        GW --> ADAPT
+        AGENTS --> PB
+        LOCAL -.->|"implements"| PB
         ORCH --> ASM
     end
 
@@ -94,7 +94,7 @@ flowchart LR
     EXP -->|"configures and starts"| ORCH
     ORCH -.->|"emits records"| TRACE
     AGENTS -.->|"emits records"| TRACE
-    GW -.->|"emits records"| TRACE
+    PB -.->|"emits records"| TRACE
     ASM -->|"generated reports"| TRACE
     TRACE -->|"artifacts, read-only"| EVAL
 ```
@@ -104,7 +104,7 @@ The dotted arrows are one-way emissions: a component hands records to the trace 
 ## Architectural Principles
 
 1. **Contracts first.** Components interact through explicit contracts. Concrete implementations depend on contracts; contracts depend on nothing concrete.
-2. **Model agnosticism.** Agents never depend on a provider SDK. Provider details are confined to model adapters.
+2. **Model agnosticism.** Agents never depend on a provider SDK. Provider and inference-runtime details are confined to provider implementations, currently the planned `LocalModelProvider`.
 3. **Explicit inputs.** An agent receives explicitly defined context, an assigned model, and assigned skills. It holds no hidden state shared with other agents.
 4. **Faithful provenance.** Information in a case is attributed to its source. Reported statements are distinct from verified facts, and generated narrative never silently becomes source information.
 5. **Explicit unknowns.** Missing, contradictory, pending, and not-applicable information are represented as such and are never filled in by inference.
@@ -120,13 +120,13 @@ The repository contains a minimal foundation and the domain, model abstraction, 
 
 | Item | Status | Notes |
 |---|---|---|
-| `src/model_runner.py` | Implemented | Local text generation with Hugging Face causal language models. A technical reference for future local inference; not a model adapter and not validated against the pinned dependencies. |
+| `src/model_runner.py` | Implemented | Local text generation with Hugging Face causal language models. A legacy technical reference for local inference; not the `LocalModelProvider`, inconsistent with the approved architecture, and preserved until its [controlled replacement](local-inference.md#legacy-replacement-strategy). |
 | `src/utils.py` | Implemented | Loads `config/models.yaml`. |
 | `config/models.yaml` | Implemented | Initial operational model list; not the final experimental selection. |
 | `profiles/` | Implemented (empty) | Placeholder for future research profiles. No schema exists. |
 | `src/domain/` | Implemented | Immutable domain contracts for inputs, case information, clarification, conversation state, and report structure. Data and structural validation only; no behavior. See [contracts.md](contracts.md#domain-contracts). |
 | `tests/domain/` | Implemented | Contract tests for the domain entities, using synthetic data only. Run locally and by the Contract Tests CI job. |
-| `src/contracts/models/` | Implemented | Immutable model abstraction contracts and the synchronous `ModelProvider` protocol. No provider or adapter implements them. See [contracts.md](contracts.md#model-abstraction-contracts). |
+| `src/contracts/models/` | Implemented | Immutable model abstraction contracts and the synchronous `ModelProvider` protocol. No provider implements them. See [contracts.md](contracts.md#model-abstraction-contracts). |
 | `tests/contracts/models/` | Implemented | Contract tests for the model abstraction, using synthetic data and test-only stand-ins. Run locally and by the Contract Tests CI job. |
 | `src/contracts/skills/` | Implemented | Declarative skill identity, inputs, definitions, and the `SkillRegistry` protocol. No registry or skill exists. See [contracts.md](contracts.md#agent-and-skill-contracts). |
 | `src/contracts/agents/` | Implemented | Agent descriptors, assigned context, requests, results, failures, request-to-result validation, and the `Agent` protocol. No agent exists. |
@@ -145,7 +145,8 @@ The repository contains a minimal foundation and the domain, model abstraction, 
 | `tests/integration/` | Implemented | Cross-contract integration tests: one synthetic case composed across all contract packages. Structural compatibility only; no operational component is exercised. Run locally and by the Contract Tests CI job. See [contracts.md](contracts.md#cross-contract-integration-tests). |
 | `config/experiments/` | Draft declarations | Three preliminary experiment configurations. Nothing loads or executes them. See [configuration.md](configuration.md#preliminary-experimental-configurations). |
 | `config/architectures/`, `config/budgets/` | Draft declarations | Three architecture variants and two budget modes with open decisions. Nothing loads them. |
-| `.github/workflows/ci.yml` | Implemented | Static Validation and Contract Tests jobs. Contract Tests is not yet a required status check. |
+| `.github/workflows/ci.yml` | Implemented | Static Validation and Contract Tests jobs. Both are required status checks for `main`. |
+| [Local inference foundation](local-inference.md) | Documented, not implemented | Approved Phase 03 design, environments, dependency status, and replacement strategy. Provisional runtime dependencies are declared in `requirements.txt` and not yet verified. |
 | Architectural documentation | Implemented (this directory) | Describes the target architecture. It is documentation, not code. |
 | Everything else in the component table above | Not implemented | See the statuses in the table. |
 

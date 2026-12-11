@@ -49,18 +49,19 @@ Each agent receives explicitly defined context, an assigned model reference, and
 - **Boundary:** skills are separate from agent implementation code. A skill cannot execute arbitrary code, access credentials, select providers, or modify experimental conditions. It is instruction content, not behavior.
 - **Current state:** the skill contracts and the `SkillRegistry` protocol exist. No registry, loader, or skill exists.
 
-### 8. Model Gateway and Provider Abstraction
+### 8. Model Provider Boundary
 
-- **Responsibility:** be the single inference boundary used by agents. It accepts provider-independent inference requests, routes them to the configured model adapter, and returns provider-independent responses.
+- **Responsibility:** be the single inference boundary used by agents. It is the existing `ModelProvider` protocol: it accepts provider-independent inference requests and returns provider-independent responses. It is a contract, not a routing component: no gateway, provider registry, or automatic provider selection is part of the approved design.
 - **Carries:** model identification and revision references, declared capabilities and limitations, requested and effective inference parameters, observable token usage and latency, and structured execution failures.
 - **Boundary:** unsupported capabilities or parameters produce an explicit outcome and are never silently discarded. Single-model and multi-model configurations are both expressible.
-- **Current state:** the contracts and the `ModelProvider` protocol exist in `src/contracts/models/`. No gateway, routing, or provider selection exists.
+- **Current state:** the contracts and the `ModelProvider` protocol exist in `src/contracts/models/`. No implementation, gateway, routing, or provider selection exists.
 
-### 9. Local and Remote Model Adapters
+### 9. Local Model Provider
 
-- **Responsibility:** implement the inference contract for one provider or runtime and isolate everything specific to it, including SDKs, authentication, request formats, and device handling.
-- **Boundary:** only adapters may depend on provider SDKs or runtimes. Credentials needed by an adapter are supplied through operational configuration or the environment and never appear in execution records.
-- **Current state:** no adapter exists. `src/model_runner.py` is a technical reference for local inference and is not an adapter.
+- **Responsibility (approved design, Phase 03):** one concrete implementation of `ModelProvider`, named `LocalModelProvider`, executing inference exclusively on local model artifacts with Hugging Face Transformers on PyTorch, the only inference engine. It isolates everything specific to that runtime, including device handling, numerical precision, chat templates, and tokenization. Several configurable local models are served sequentially, one loaded at a time. See [local-inference.md](local-inference.md).
+- **Boundary:** only the local provider may depend on Transformers or PyTorch. It performs no automatic downloads, fallback, retries, input truncation, or parameter adjustment during inference. Small internal modules for configuration, parameter handling, model lifecycle, measurements, and structured failures are responsibilities of the provider, not additional routing layers.
+- **Future extensibility:** other `ModelProvider` implementations, such as a remote one, remain architecturally possible because consumers depend only on the protocol. Any such implementation requires separate authorization and is outside the current scope.
+- **Current state:** `LocalModelProvider` does not exist. `src/model_runner.py` is a legacy technical reference, is not the provider, and is replaced under the [controlled replacement strategy](local-inference.md#legacy-replacement-strategy).
 
 ### 10. Report Assembly and Export
 
@@ -88,7 +89,7 @@ Each agent receives explicitly defined context, an assigned model reference, and
 The following rules apply to all components.
 
 1. Agents depend on common contracts, not on concrete model providers.
-2. Model adapters isolate provider-specific implementation details. Only adapters may import provider SDKs.
+2. A provider implementation isolates provider-specific details. Only a provider implementation, currently the planned `LocalModelProvider`, may import an inference runtime such as Transformers or PyTorch.
 3. Agents receive explicitly defined context and assigned skills. They do not reach into shared mutable state.
 4. The central orchestrator coordinates execution. Agents do not select or invoke one another.
 5. Skills remain separate from agent implementation code.
@@ -110,8 +111,9 @@ flowchart TD
     ORCH["Central orchestrator"]
     AGENTS["Agents"]
     SKILLS["Skills registry"]
-    GW["Model gateway"]
-    ADAPT["Model adapters"]
+    PB["ModelProvider boundary"]
+    LOCAL["LocalModelProvider<br/>(approved design)"]
+    ENGINE["Transformers and PyTorch"]
     IN["Input layer"]
     CTX["Conversation state and case context"]
     ASM["Report assembly and export"]
@@ -126,9 +128,11 @@ flowchart TD
     ORCH --> CON
     AGENTS --> SKILLS
     AGENTS --> CON
-    GW --> ADAPT
-    GW --> CON
-    ADAPT --> CON
+    AGENTS --> PB
+    PB --> CON
+    LOCAL --> PB
+    LOCAL --> ENGINE
+    LOCAL --> CON
     IN --> CON
     CTX --> CON
     ASM --> CON
@@ -138,7 +142,7 @@ flowchart TD
 
 Notes on reading the graph:
 
-- Agents reach models only through the model-gateway contract in `CON`. The orchestrator supplies the gateway to agents at run time; no agent imports `GW` or `ADAPT`.
+- Agents reach models only through the `ModelProvider` boundary, which belongs to `CON` (`PB` is shown for clarity). The orchestrator supplies a provider to agents at run time; no agent imports `LOCAL` or `ENGINE`. The intended inference direction is: future consumers, the `ModelProvider` boundary, `LocalModelProvider`, then Transformers and PyTorch. `LOCAL` is an approved design and does not exist yet.
 - The input layer and the conversation state feed the orchestrator through the case-context contract; neither depends on any agent.
 - Evaluation has no inbound arrow from any generation component, and no generation component has an arrow to evaluation. Evaluation reads artifacts through the trace and artifact contracts.
 - The trace and error contracts are part of `CON`. Records flow out of generation; no component reads them back, and the orchestration package keeps its own minimal `OrchestrationTraceSink` without depending on them.
@@ -154,8 +158,8 @@ Only `CON` is implemented, so only its internal dependencies can be verified tod
 | Input layer | Case context | Input artifacts and candidate observations |
 | Case context | Orchestrator | Consolidated case context and open clarifications |
 | Orchestrator | Agents | Explicit context, model reference, assigned skills |
-| Agents | Model gateway | Provider-independent inference requests |
-| Model gateway | Model adapters | The inference contract |
+| Agents | Model provider boundary | Provider-independent inference requests |
+| Model provider boundary | Local model provider (planned) | The `ModelProvider` protocol |
 | Agents | Orchestrator | Structured section results |
 | Orchestrator | Report assembly | Structured section results |
 | Report assembly | Export | Structured report document |

@@ -43,6 +43,7 @@ This describes the **target design**. It is documented, not implemented. The off
 | [Configuration](docs/architecture/configuration.md) | Operational configuration and research profile separation |
 | [Architecture variants](docs/architecture/architecture-variants.md) | Monolithic, single-model, and multi-model variant configuration |
 | [Computational budgets](docs/architecture/computational-budgets.md) | Equivalent and natural budget configuration |
+| [Local inference foundation](docs/architecture/local-inference.md) | Approved Phase 03 local-only inference design, environments, dependencies, and legacy replacement |
 
 ## Planned System Capabilities
 
@@ -62,7 +63,7 @@ None of the capabilities in this section is currently available.
 
 **Models**
 
-- Local and remote AI models connected through interchangeable model adapters. Remote models may be reached through their providers' APIs.
+- Exclusively local inference with Hugging Face Transformers on PyTorch through one planned `LocalModelProvider`, an implementation of the existing `ModelProvider` protocol (approved design for Phase 03; not yet implemented). Other `ModelProvider` implementations, such as remote ones, stay architecturally possible but are out of the current scope. See [local-inference.md](docs/architecture/local-inference.md).
 - Single-model and multi-model execution configurations.
 
 **Consumption and output**
@@ -124,14 +125,14 @@ The repository contains a minimal code foundation, the [domain](docs/architectur
 | `config/experiments/` | Draft, non-executable declarations: `controlled_benchmark.yaml` (shared conditions), `temperature_sensitivity.yaml` (explicit temperature conditions), `model_optimized_benchmark.yaml` (per-model selection, unresolved) |
 | `config/architectures/`, `config/budgets/` | Draft, non-executable declarations of the architecture variants and budget modes |
 | `profiles/` | Research artifacts: empty placeholder for future experimental model profiles |
-| `requirements.txt` | Dependencies for the two modules above |
-| `requirements-dev.txt` | Development and testing tools; Pytest runs the contract tests |
+| `requirements.txt` | Provisional local inference runtime (Transformers, PyTorch, Accelerate, PyYAML); candidate versions, not experimentally verified, not installed by CI |
+| `requirements-dev.txt` | Development and GPU-independent testing: Pytest, pytest-asyncio, PyYAML |
 | `.github/workflows/ci.yml` | Continuous integration: static validation and contract tests |
 | `.github/pull_request_template.md` | Standard Pull Request description |
 
 The `config/` directory holds only the configuration needed to configure and execute the system. No profile schema or profile processing exists yet.
 
-`src/model_runner.py` and `src/utils.py` **do not constitute a multi-agent system**. They are a technical reference for future local inference and model configuration management. The contracts define data and interfaces only: they contain no agent, orchestrator or orchestration strategy, model adapter, input processor, conversation handler, audio or document extraction, trace collection, persistence, serialization, or report export.
+`src/model_runner.py` and `src/utils.py` **do not constitute a multi-agent system**. They are a legacy technical reference, to be replaced under the [controlled replacement strategy](docs/architecture/local-inference.md#legacy-replacement-strategy). The contracts define data and interfaces only: they contain no agent, orchestrator or orchestration strategy, model adapter, input processor, conversation handler, audio or document extraction, trace collection, persistence, serialization, or report export.
 
 Limitations of the current state:
 
@@ -176,7 +177,8 @@ crime-reporting-agents/
 │       ├── experimental-architecture.md
 │       ├── configuration.md
 │       ├── architecture-variants.md
-│       └── computational-budgets.md
+│       ├── computational-budgets.md
+│       └── local-inference.md
 ├── profiles/
 │   └── .gitkeep
 ├── requirements.txt
@@ -490,7 +492,7 @@ The job installs Pytest 9.1.1 and its dependencies, pinned by hash, and none of 
 
 The tests use synthetic data and test-only stand-ins. They need no network, credentials, GPU, model download, or inference.
 
-Both jobs are intended to be required status checks for `main`. Contract Tests will be added to the required checks only after the job has run successfully on `main`; until then only Static Validation is required.
+Both jobs are required status checks for `main`: **Static Validation** and **Contract Tests**. Strict up-to-date checks are enabled, so a Pull Request branch must be current with `main`. Both checks protect `main` through the repository ruleset `Protect main`. Structural contract verification (these jobs) is distinct from future operational model tests and from controlled functional inference on the experimental workstation, neither of which is verified yet.
 
 A newer run for the same Pull Request cancels the previous one. Runs for pushes to `main` and manual runs are never cancelled by later runs.
 
@@ -502,9 +504,21 @@ Current limitations:
 - The whitespace check covers only the compared range. A manual run compares the checked-out commit with its first parent.
 - The profile separation check covers only the `config/profiles/` location. Experimental profiles stored elsewhere under `config/` are left to review.
 
+### Development Environment
+
+Development and automated testing take place on a personal computer and need only Python 3.11, a virtual environment, and `requirements-dev.txt`. They need no CUDA, GPU, model weights, Transformers, PyTorch, external service, or network access during test execution. The operating system and hardware are not assumed to match the experimental workstation. Create the ignored `.venv-dev` environment from the repository root (on Windows, activate with `.venv-dev\Scripts\activate`):
+
+```bash
+python3.11 -m venv .venv-dev
+.venv-dev/bin/python -m pip install -r requirements-dev.txt
+.venv-dev/bin/python -m pip check
+```
+
+`requirements-dev.txt` declares direct pins only, not a fully locked environment, so transitive versions can differ between installations. `requirements.txt` is the provisional local inference runtime and is installed only for authorized functional inference on the experimental workstation. Its versions are a candidate combination awaiting verification (CRA-42). See [local-inference.md](docs/architecture/local-inference.md#dependency-status).
+
 ### Running All Tests
 
-All tests need only Python 3.11 or later and Pytest (`requirements-dev.txt`). They do not load models or install runtime requirements. From the repository root, the two commands of the Contract Tests job are:
+All tests need only Python 3.11 or later and the packages in `requirements-dev.txt`. They do not load models or install runtime requirements. From the repository root, the two commands of the Contract Tests job are:
 
 ```bash
 python -m pytest tests/domain tests/contracts

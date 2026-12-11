@@ -1,7 +1,28 @@
-# Local model inference
-transformers==4.41.2
-accelerate==0.30.1
-torch>=2.2.0
+# PROVISIONAL local inference runtime (CRA-37). Python 3.11 baseline.
+# Hugging Face Transformers on PyTorch is the only inference engine. These
+# versions are a candidate combination, NOT a validated one: compatibility
+# with the experimental workstation, BF16 execution and the three candidate
+# models is verified later (CRA-42). Not installed in the personal development
+# environment or in CI. Development and testing use requirements-dev.txt.
+#
+# Documented minimums driving the candidate (verify against the model cards and
+# Transformers release notes before CRA-42):
+#   - Gemma 2 architecture requires transformers >= 4.42.0 (the previously
+#     declared 4.41.2 predates it).
+#   - Llama 3.2 (meta-llama/Llama-3.2-3B-Instruct): its model card documents
+#     conversational inference with Transformers >= 4.43.0
+#     (https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct#use-with-transformers).
+#     This is documented model support, not proof of compatibility with the full
+#     runtime; the project candidate is 4.46.3 and actual compatibility is
+#     pending CRA-42.
+#   - Mistral-7B-Instruct-v0.3 runs on the versions above.
+transformers==4.46.3
+# Previously observed on the experimental workstation (torch 2.6.0+cu124);
+# a lower bound, not a permanent choice. The exact wheel and CUDA build are
+# selected during workstation verification.
+torch>=2.6.0
+# Needed only if model placement uses device_map; remove if CRA-39 does not.
+accelerate==1.2.1
 
-# Configuration
+# Configuration (also in requirements-dev.txt).
 pyyaml>=6.0

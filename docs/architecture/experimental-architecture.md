@@ -91,7 +91,7 @@ flowchart TD
     DEF["Experiment definition<br/>(explicit configuration)"]
     CASES["Synthetic cases"]
     RUN["Experimental execution"]
-    GEN["Generation workflow<br/>(orchestrator, agents, gateway)"]
+    GEN["Generation workflow<br/>(orchestrator, agents, model provider)"]
     REC["Execution records"]
     ART["Generated report artifacts"]
     EVAL["Independent evaluation<br/>and human review"]
