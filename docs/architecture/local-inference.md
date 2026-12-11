@@ -34,7 +34,8 @@ The `ModelProvider` protocol and the model contracts are provider-independent an
 ```mermaid
 flowchart LR
     C["Future consumers<br/>(agents, orchestrator)"] --> PB["ModelProvider boundary<br/>(contract)"]
-    PB --> LP["LocalModelProvider<br/>(planned)"]
+    LP["LocalModelProvider<br/>(planned)"]
+    LP -.->|"implements"| PB
     LP --> TP["Transformers and PyTorch"]
 ```
 
@@ -80,7 +81,7 @@ The runtime versions are classified as follows:
 
 | Level | Content | Status |
 |---|---|---|
-| Documented compatibility requirements | The Gemma 2 architecture needs Transformers 4.42.0 or later, so the previously declared `transformers==4.41.2` could not load it. Llama 3.2 is documented for a more recent Transformers (4.45 or later expected). Mistral 7B Instruct v0.3 has no stricter requirement. | To be confirmed against model cards and release notes during CRA-42 |
+| Documented compatibility requirements | The Gemma 2 architecture needs Transformers 4.42.0 or later, so the previously declared `transformers==4.41.2` could not load it. The `meta-llama/Llama-3.2-3B-Instruct` model card documents conversational inference with Transformers 4.43.0 or later ([source](https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct#use-with-transformers)); this is documented model support, not proof of compatibility with the complete experimental runtime, and the provisional project candidate is 4.46.3. Mistral 7B Instruct v0.3 has no stricter requirement. | To be confirmed against model cards and release notes during CRA-42 |
 | Candidate combination | `transformers==4.46.3`, `torch>=2.6.0`, `accelerate==1.2.1`, `pyyaml>=6.0` | Declared, provisional |
 | Verified on the development computer | Only `requirements-dev.txt`: Python 3.11 with Pytest, pytest-asyncio, and PyYAML. The runtime packages are not installed. | Verified |
 | Awaiting workstation verification | PyTorch build and CUDA compatibility, BF16 execution, Transformers with each candidate model, Accelerate's necessity | Pending, CRA-42 |

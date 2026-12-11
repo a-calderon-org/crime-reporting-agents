@@ -9,7 +9,12 @@
 # Transformers release notes before CRA-42):
 #   - Gemma 2 architecture requires transformers >= 4.42.0 (the previously
 #     declared 4.41.2 predates it).
-#   - Llama 3.2 requires a recent Transformers (>= 4.45 is expected).
+#   - Llama 3.2 (meta-llama/Llama-3.2-3B-Instruct): its model card documents
+#     conversational inference with Transformers >= 4.43.0
+#     (https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct#use-with-transformers).
+#     This is documented model support, not proof of compatibility with the full
+#     runtime; the project candidate is 4.46.3 and actual compatibility is
+#     pending CRA-42.
 #   - Mistral-7B-Instruct-v0.3 runs on the versions above.
 transformers==4.46.3
 # Previously observed on the experimental workstation (torch 2.6.0+cu124);
