@@ -52,6 +52,63 @@ BASIC = InferenceParameters(max_output_tokens=16, do_sample=False)
 
 # --- Runtime test doubles ----------------------------------------------------------------
 
+# Inherited generation configuration of the fake model: Transformers 4.46.3 defaults
+# for the fields that influence generation-mode selection (GenerationConfig).
+DEFAULT_GENERATION_CONFIG = {
+    "do_sample": False,
+    "num_beams": 1,
+    "num_return_sequences": 1,
+    "return_dict_in_generate": False,
+    "temperature": 1.0,
+    "top_p": 1.0,
+    "top_k": 50,
+    "penalty_alpha": None,
+    "constraints": None,
+    "force_words_ids": None,
+    "prompt_lookup_num_tokens": None,
+    "dola_layers": None,
+    "early_stopping": False,
+    "num_beam_groups": 1,
+    "diversity_penalty": 0.0,
+    "length_penalty": 1.0,
+    "repetition_penalty": 1.0,
+    "max_new_tokens": None,
+}
+
+
+def generation_mode(cfg):
+    """Mode selection as documented by GenerationConfig.get_generation_mode (4.46.3)."""
+    if cfg["constraints"] is not None or cfg["force_words_ids"] is not None:
+        mode = "constrained_beam_search"
+    elif cfg["num_beams"] == 1:
+        if cfg["do_sample"] is False:
+            if (cfg["top_k"] or 0) > 1 and (cfg["penalty_alpha"] or 0) > 0:
+                mode = "contrastive_search"
+            else:
+                mode = "greedy_search"
+        else:
+            mode = "sample"
+    elif cfg["num_beam_groups"] > 1:
+        mode = "group_beam_search"
+    else:
+        mode = "beam_sample" if cfg["do_sample"] else "beam_search"
+    if mode in ("greedy_search", "sample"):
+        if cfg["prompt_lookup_num_tokens"] is not None:
+            mode = "assisted_generation"
+        if cfg["dola_layers"] is not None:
+            mode = "dola_generation"
+    return mode
+
+
+class GenerateOutput:
+    """Stand-in for a ModelOutput: indexing by integer returns the first field."""
+
+    def __init__(self, sequences):
+        self.sequences = sequences
+
+    def __getitem__(self, index):
+        return (self.sequences,)[index]
+
 
 class FakeIds:
     def __init__(self, n):
@@ -84,6 +141,10 @@ class Behavior:
         self.generated_in_inference_mode = None
         self.input_ids = None
         self.refs = []
+        self.inherited = dict(DEFAULT_GENERATION_CONFIG)
+        self.effective_config = None
+        self.mode = None
+        self.beam_only_warnings = []
 
     def maybe_fail(self, stage):
         if stage in self.fail:
@@ -144,7 +205,21 @@ def build_runtime(b: Behavior):
             b.generate_kwargs = kwargs
             b.generated_in_inference_mode = b.inference_mode_active
             b.maybe_fail("generate")
-            return [b.prompt_ids + b.new_ids]
+            # Request-local configuration: kwargs update a copy of the inherited one.
+            cfg = dict(b.inherited)
+            cfg.update({k: v for k, v in kwargs.items() if k in cfg})
+            b.effective_config = cfg
+            b.mode = generation_mode(cfg)
+            if cfg["num_beams"] == 1:
+                neutral = {"early_stopping": False, "num_beam_groups": 1,
+                           "diversity_penalty": 0.0, "length_penalty": 1.0}
+                b.beam_only_warnings = [k for k, v in neutral.items() if cfg[k] != v]
+            if b.mode == "constrained_beam_search" and cfg["num_beams"] < 2:
+                raise RuntimeError("constrained beam search requires multiple beams")
+            sequences = [b.prompt_ids + b.new_ids]
+            if cfg["return_dict_in_generate"]:
+                return GenerateOutput(sequences)
+            return sequences
 
     class Torch:
         bfloat16 = "bfloat16-dtype"
@@ -438,8 +513,7 @@ def test_successful_generation_preserves_input_and_returns_only_the_continuation
     assert behavior.generate_kwargs["num_beams"] == 1
     assert behavior.generate_kwargs["num_return_sequences"] == 1
     assert set(behavior.generate_kwargs) == {
-        "input_ids", "attention_mask", "max_new_tokens", "do_sample", "num_beams",
-        "num_return_sequences", "temperature", "top_p", "top_k",
+        "input_ids", "attention_mask", "max_new_tokens", *provider_module._GREEDY_GENERATION_ARGUMENTS,
     }
     assert behavior.decode_call == (
         [7, 8],
@@ -820,3 +894,104 @@ def test_environment_is_not_modified_and_state_is_not_repaired(provider, behavio
     provider.generate(request_for())
     assert dict(os.environ) == before
     assert behavior.offline.constants.HF_HUB_OFFLINE is False  # Constant not mutated.
+
+
+# --- Review corrections: output format and inherited decoding mode (B1, B2) ---------------
+
+
+def test_structured_generation_output_inheritance_cannot_lose_the_continuation(
+    provider, behavior
+):
+    behavior.inherited["return_dict_in_generate"] = True  # Inherited from model config.
+    response = provider.generate(request_for())
+    assert behavior.generate_kwargs["return_dict_in_generate"] is False  # Explicit tensor output.
+    assert behavior.effective_config["return_dict_in_generate"] is False
+    assert response.outcome is InferenceOutcome.SUCCESS
+    assert behavior.decode_call[0] == [7, 8]  # Continuation only; prompt [1, 2, 3] excluded.
+    assert response.content == "generated text  \n"  # Text and whitespace preserved.
+
+
+def test_the_double_reproduces_the_original_continuation_loss(behavior):
+    """Guard: a call that omits return_dict_in_generate=False loses the tokens."""
+    behavior.inherited["return_dict_in_generate"] = True
+    runtime = provider_module._load_runtime()
+    model = runtime.model_class.from_pretrained("snapshot")
+    output = model.generate(input_ids=FakeIds(3), max_new_tokens=2)
+    assert isinstance(output, GenerateOutput)
+    assert list(output[0][len(behavior.prompt_ids):]) == []  # The defect: batch axis sliced.
+
+
+@pytest.mark.parametrize(
+    "inherited,mode_without_fix",
+    [
+        ({"force_words_ids": [[42]], "num_beams": 4}, "constrained_beam_search"),
+        ({"constraints": [object()], "num_beams": 4}, "constrained_beam_search"),
+        ({"dola_layers": "high"}, "dola_generation"),
+        ({"prompt_lookup_num_tokens": 10}, "assisted_generation"),
+        ({"penalty_alpha": 0.6, "top_k": 4}, "contrastive_search"),
+    ],
+)
+def test_inherited_mode_selectors_cannot_replace_greedy_generation(
+    provider, behavior, inherited, mode_without_fix
+):
+    behavior.inherited.update(inherited)
+    unfixed = {**behavior.inherited, "do_sample": False, "num_beams": 1}
+    assert generation_mode(unfixed) == mode_without_fix  # The inherited selector is real.
+    response = provider.generate(request_for())
+    assert response.outcome is InferenceOutcome.SUCCESS
+    assert behavior.mode == "greedy_search"
+    cfg = behavior.effective_config
+    assert cfg["num_beams"] == 1 and cfg["do_sample"] is False
+    assert cfg["num_return_sequences"] == 1
+    assert behavior.generate_kwargs["max_new_tokens"] == 16
+
+
+def test_original_constrained_beam_counterexample_succeeds(provider, behavior):
+    behavior.inherited.update({"num_beams": 4, "force_words_ids": [[42]]})
+    response = provider.generate(request_for())
+    assert response.outcome is InferenceOutcome.SUCCESS
+    assert behavior.effective_config["force_words_ids"] is None
+    assert behavior.effective_config["num_beams"] == 1
+
+
+def test_conflicting_inherited_beam_only_settings_are_neutralized(provider, behavior):
+    behavior.inherited.update(
+        {"num_beams": 4, "early_stopping": True, "length_penalty": 2.0,
+         "num_beam_groups": 2, "diversity_penalty": 0.5}
+    )
+    response = provider.generate(request_for())
+    assert response.outcome is InferenceOutcome.SUCCESS
+    assert behavior.mode == "greedy_search"
+    assert behavior.beam_only_warnings == []  # Nothing left for validate() to flag.
+    cfg = behavior.effective_config
+    assert (cfg["early_stopping"], cfg["num_beam_groups"]) == (False, 1)
+    assert (cfg["diversity_penalty"], cfg["length_penalty"]) == (0.0, 1.0)
+
+
+def test_compatible_greedy_configuration_succeeds_and_native_settings_survive(
+    provider, behavior
+):
+    behavior.inherited.update({"repetition_penalty": 1.1})
+    snapshot = dict(behavior.inherited)
+    request = request_for(InferenceParameters(max_output_tokens=7, do_sample=False))
+    response = provider.generate(request)
+    assert response.outcome is InferenceOutcome.SUCCESS and behavior.mode == "greedy_search"
+    assert behavior.generate_kwargs["max_new_tokens"] == 7
+    assert behavior.effective_config["repetition_penalty"] == 1.1  # Native setting preserved.
+    assert "repetition_penalty" not in behavior.generate_kwargs
+    assert behavior.inherited == snapshot  # The model's configuration is not mutated.
+
+
+def test_greedy_arguments_never_forward_caller_options(provider, behavior):
+    provider.generate(request_for())
+    allowed = {"input_ids", "attention_mask", "max_new_tokens", *provider_module._GREEDY_GENERATION_ARGUMENTS}
+    assert set(behavior.generate_kwargs) == allowed
+
+
+def test_unsupported_selector_requests_remain_rejected_without_loading(provider, behavior):
+    parameters = InferenceParameters(
+        max_output_tokens=4, do_sample=False, provider_options={"force_words_ids": [[42]]}
+    )
+    response = provider.generate(request_for(parameters))
+    assert_unsupported(response, InferenceFailureCategory.UNSUPPORTED_PARAMETER, behavior)
+    assert response.failure.unsupported_parameter == "force_words_ids"

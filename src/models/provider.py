@@ -107,6 +107,39 @@ _DEVICE = re.compile(r"cuda:\d+")
 _OFFLINE_VARIABLES = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
 _SUPPORTED_PARAMETERS = ("max_output_tokens", "do_sample")
 
+# Request-local generate() arguments that establish ordinary single-sequence greedy
+# decoding regardless of the model's inherited generation configuration. Transformers
+# 4.46.3 applies generate() keyword arguments to a deep copy of that configuration
+# (generation/utils.py, _prepare_generation_config), so the model's own configuration
+# is never mutated. Selectors, per GenerationConfig.get_generation_mode:
+#   num_beams / do_sample          greedy requires num_beams == 1 and do_sample False
+#   constraints, force_words_ids   any non-None value selects constrained beam search
+#   penalty_alpha                  with top_k > 1 selects contrastive search
+#   prompt_lookup_num_tokens       selects assisted generation
+#   dola_layers                    selects DoLa decoding
+# Beam-only settings (early_stopping, num_beam_groups, diversity_penalty,
+# length_penalty) are reset to their neutral values because validate() flags them
+# when num_beams == 1. return_dict_in_generate=False makes generate() return the
+# sequence tensor that continuation extraction slices.
+_GREEDY_GENERATION_ARGUMENTS: dict[str, Any] = {
+    "do_sample": False,
+    "num_beams": 1,
+    "num_return_sequences": 1,
+    "return_dict_in_generate": False,
+    "temperature": None,
+    "top_p": None,
+    "top_k": None,
+    "penalty_alpha": None,
+    "constraints": None,
+    "force_words_ids": None,
+    "prompt_lookup_num_tokens": None,
+    "dola_layers": None,
+    "early_stopping": False,
+    "num_beam_groups": 1,
+    "diversity_penalty": 0.0,
+    "length_penalty": 1.0,
+}
+
 
 class Precision(StrEnum):
     """Numerical precision of model weights. Only BF16 is a candidate (CRA-39)."""
@@ -518,12 +551,7 @@ class LocalModelProvider:
                     return model.generate(
                         **inputs,
                         max_new_tokens=request.parameters.max_output_tokens,
-                        do_sample=False,
-                        num_beams=1,
-                        num_return_sequences=1,
-                        temperature=None,
-                        top_p=None,
-                        top_k=None,
+                        **_GREEDY_GENERATION_ARGUMENTS,
                     )
 
             output = _guarded(run_generation, "generation_failed", "Text generation failed.")
