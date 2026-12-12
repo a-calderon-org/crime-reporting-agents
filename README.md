@@ -63,7 +63,7 @@ None of the capabilities in this section is currently available.
 
 **Models**
 
-- Exclusively local inference with Hugging Face Transformers on PyTorch through one planned `LocalModelProvider`, an implementation of the existing `ModelProvider` protocol (approved design for Phase 03; not yet implemented). Other `ModelProvider` implementations, such as remote ones, stay architecturally possible but are out of the current scope. See [local-inference.md](docs/architecture/local-inference.md).
+- Exclusively local inference with Hugging Face Transformers on PyTorch through one `LocalModelProvider`, an implementation of the existing `ModelProvider` protocol (implemented in Phase 03 with a restricted basic generation profile and verified only with test doubles; functional model compatibility is unverified). Other `ModelProvider` implementations, such as remote ones, stay architecturally possible but are out of the current scope. See [local-inference.md](docs/architecture/local-inference.md).
 - Single-model and multi-model execution configurations.
 
 **Consumption and output**
@@ -127,14 +127,14 @@ The repository contains a minimal code foundation, the [domain](docs/architectur
 | `config/experiments/` | Draft, non-executable declarations: `controlled_benchmark.yaml` (shared conditions), `temperature_sensitivity.yaml` (explicit temperature conditions), `model_optimized_benchmark.yaml` (per-model selection, unresolved) |
 | `config/architectures/`, `config/budgets/` | Draft, non-executable declarations of the architecture variants and budget modes |
 | `profiles/` | Research artifacts: empty placeholder for future experimental model profiles |
-| `requirements.txt` | Provisional local inference runtime (Transformers, PyTorch, Accelerate, PyYAML); candidate versions, not experimentally verified, not installed by CI |
+| `requirements.txt` | Provisional local inference runtime (Transformers, PyTorch, PyYAML; Accelerate is not declared); candidate versions, not experimentally verified, not installed by CI |
 | `requirements-dev.txt` | Development and GPU-independent testing: Pytest, pytest-asyncio, PyYAML |
 | `.github/workflows/ci.yml` | Continuous integration: static validation, and contract and model tests |
 | `.github/pull_request_template.md` | Standard Pull Request description |
 
 The `config/` directory holds only the configuration needed to configure and execute the system. No profile schema or profile processing exists yet.
 
-The operational model catalog in `src/models/` is the only authorized way to select local models. `src/model_runner.py` and `src/utils.py` are **not authorized for new experimental executions**: their direct model loading does not establish local-only execution, and they do not enforce the catalog policy. They remain unchanged and pending verified replacement and controlled retirement (CRA-43). New operational components must use the validated catalog and the future `LocalModelProvider`. This does not technically prevent other source paths from accessing the network.
+The operational model catalog in `src/models/` is the only authorized way to select local models. `src/model_runner.py` and `src/utils.py` are **not authorized for new experimental executions**: their direct model loading does not establish local-only execution, and they do not enforce the catalog policy. They remain unchanged and pending verified replacement and controlled retirement (CRA-43). New operational components must use the validated catalog and `LocalModelProvider`. This does not technically prevent other source paths from accessing the network.
 
 `src/model_runner.py` and `src/utils.py` **do not constitute a multi-agent system**. They are a legacy technical reference, to be replaced under the [controlled replacement strategy](docs/architecture/local-inference.md#legacy-replacement-strategy). The contracts define data and interfaces only: they contain no agent, orchestrator or orchestration strategy, model adapter, input processor, conversation handler, audio or document extraction, trace collection, persistence, serialization, or report export.
 
@@ -143,8 +143,8 @@ Limitations of the current state:
 - No execution workflow or command-line interface is provided.
 - No orchestrator exists. Neither the deterministic nor the LLM-based strategy has been implemented or executed, and no experimental result has been produced.
 - No agent definition (`AGENT.md`), skill (`SKILL.md`), loader, or registry exists. The documented [Markdown formats](docs/architecture/contracts.md#declarative-definition-formats) are not read by anything.
-- The tests are the domain and contract tests, the cross-contract integration tests, and the model catalog tests, all on synthetic data. They run locally and in continuous integration. The contract and integration tests show only that the contracts are structurally compatible. The model tests cover the catalog loader and snapshot resolver, not model loading or inference. `src/model_runner.py` and `src/utils.py` have no tests.
-- The local model catalog and snapshot resolution exist ([local-inference.md](docs/architecture/local-inference.md#local-model-catalog)). `LocalModelProvider`, generation parameter handling, model loading, lifecycle management, and inference measurements do not.
+- The tests are the domain and contract tests, the cross-contract integration tests, the model catalog tests, and the `LocalModelProvider` tests, all on synthetic data. They run locally and in continuous integration. The contract and integration tests show only that the contracts are structurally compatible. The model tests cover the catalog loader, the snapshot resolver, and the provider against runtime test doubles, not real model loading or inference. `src/model_runner.py` and `src/utils.py` have no tests.
+- The local model catalog and snapshot resolution exist ([local-inference.md](docs/architecture/local-inference.md#local-model-catalog)). `LocalModelProvider` exists with a restricted basic generation profile (one `USER` message, `do_sample=False`, explicit `max_output_tokens`; see [local-inference.md](docs/architecture/local-inference.md#localmodelprovider)). Comprehensive generation conditions, lifecycle management, and inference measurements do not.
 - The experiment, architecture, and budget declarations are drafts with unresolved settings. Nothing loads or executes them.
 - Model loading and inference have not been validated, and compatibility between the pinned dependencies and the configured models has not been verified.
 

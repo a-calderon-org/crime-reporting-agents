@@ -2,7 +2,7 @@
 
 This document records the approved Phase 03 design for local model inference and the preparation made in CRA-37. It distinguishes what exists from what is approved and not yet built.
 
-**Current state:** the [local model catalog](#local-model-catalog) (CRA-38) exists. The other components described below as "planned" do not: there is no `LocalModelProvider`, parameter handling, model lifecycle, or measurement code. Transformers and PyTorch are not installed in the development environment, and no model has been downloaded, loaded, or run.
+**Current state:** the [local model catalog](#local-model-catalog) (CRA-38) and the [`LocalModelProvider`](#localmodelprovider) with its restricted basic generation profile (CRA-39) exist. Comprehensive inference conditions, model lifecycle, and measurements (CRA-40, CRA-41) do not. The provider is verified only through test doubles: Transformers and PyTorch are not installed in the development environment, and no model has been downloaded, loaded, or run. Functional compatibility is unverified until CRA-42.
 
 ## Scope and Principle
 
@@ -34,7 +34,7 @@ The `ModelProvider` protocol and the model contracts are provider-independent an
 ```mermaid
 flowchart LR
     C["Future consumers<br/>(agents, orchestrator)"] --> PB["ModelProvider boundary<br/>(contract)"]
-    LP["LocalModelProvider<br/>(planned)"]
+    LP["LocalModelProvider<br/>(implemented, CRA-39)"]
     LP -.->|"implements"| PB
     LP --> TP["Transformers and PyTorch"]
 ```
@@ -73,7 +73,7 @@ Dependencies are in two declarations, both using Python, `venv`, and `pip` with 
 | File | Purpose | Installed by |
 |---|---|---|
 | `requirements-dev.txt` | Development, configuration validation, and GPU-independent tests: Pytest, pytest-asyncio, PyYAML | Developers |
-| `requirements.txt` | Provisional local inference runtime: Transformers, PyTorch, Accelerate, PyYAML | Authorized functional inference runs on the experimental workstation |
+| `requirements.txt` | Provisional local inference runtime: Transformers, PyTorch, PyYAML | Authorized functional inference runs on the experimental workstation |
 
 PyYAML appears in both because configuration is read by both environments. The Contract Tests CI job installs PyYAML 6.0.4 by hash because the model catalog loader needs it.
 
@@ -82,11 +82,11 @@ The runtime versions are classified as follows:
 | Level | Content | Status |
 |---|---|---|
 | Documented compatibility requirements | The Gemma 2 architecture needs Transformers 4.42.0 or later, so the previously declared `transformers==4.41.2` could not load it. The `meta-llama/Llama-3.2-3B-Instruct` model card documents conversational inference with Transformers 4.43.0 or later ([source](https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct#use-with-transformers)); this is documented model support, not proof of compatibility with the complete experimental runtime, and the provisional project candidate is 4.46.3. Mistral 7B Instruct v0.3 has no stricter requirement. | To be confirmed against model cards and release notes during CRA-42 |
-| Candidate combination | `transformers==4.46.3`, `torch>=2.6.0`, `accelerate==1.2.1`, `pyyaml>=6.0` | Declared, provisional |
+| Candidate combination | `transformers==4.46.3`, `torch>=2.6.0`, `pyyaml>=6.0` | Declared, provisional |
 | Verified on the development computer | Only `requirements-dev.txt`: Python 3.11 with Pytest, pytest-asyncio, and PyYAML. The runtime packages are not installed. | Verified |
-| Awaiting workstation verification | PyTorch build and CUDA compatibility, BF16 execution, Transformers with each candidate model, Accelerate's necessity | Pending, CRA-42 |
+| Awaiting workstation verification | PyTorch build and CUDA compatibility, BF16 execution, Transformers with each candidate model, host and GPU memory use | Pending, CRA-42 |
 
-PyTorch 2.6.0 with CUDA 12.4 was observed in an existing workstation environment. That observation does not make it a permanent choice. Accelerate is retained only if device placement needs it, and is dropped if CRA-39 does not. No quantization, audio, or multimodal dependency is declared.
+PyTorch 2.6.0 with CUDA 12.4 was observed in an existing workstation environment. That observation does not make it a permanent choice. Accelerate is no longer declared: `LocalModelProvider` places the model with direct PyTorch `model.to(device)` and uses neither `device_map` nor `low_cpu_mem_usage`. The legacy `src/model_runner.py`, which stays unchanged and unauthorized for new executions, may rely on Accelerate; removing the declaration can therefore break that legacy path, which is not restored. No quantization, audio, or multimodal dependency is declared.
 
 Neither file is a fully locked environment: only direct dependencies are pinned or bounded, and transitive versions are resolved at installation. Do not call an environment reproducible until its resolution is captured.
 
@@ -109,7 +109,84 @@ The three existing candidates are `google/gemma-2-2b-it`, `meta-llama/Llama-3.2-
 
 ## Local Model Catalog
 
-Implemented in CRA-38 by `src/models/` (`configuration.py`, `resolution.py`). It depends only on `src/contracts/`, the standard library, and PyYAML (loading only); the contracts do not import it. It needs no model cache, weights, Transformers, PyTorch, GPU, or network, and it does not implement `LocalModelProvider`.
+Implemented in CRA-38 by `src/models/` (`configuration.py`, `resolution.py`). It depends only on `src/contracts/`, the standard library, and PyYAML (loading only); the contracts do not import it. It needs no model cache, weights, Transformers, PyTorch, GPU, or network, and it does not itself implement `LocalModelProvider`, which consumes it.
+
+## LocalModelProvider
+
+Implemented in CRA-39 by `src/models/provider.py` and exported from `src/models`. One concrete class structurally conforming to the existing `ModelProvider` protocol (`get_capabilities`, `generate`); no protocol, contract, factory, registry, gateway, or second provider was added. Consumers see only `ModelRequest` and `ModelResponse`.
+
+### Construction and execution configuration
+
+```python
+# Requires a future authorized runtime environment (CRA-42); not executed here.
+provider = LocalModelProvider(
+    catalog=catalog,  # validated ModelCatalog
+    execution_config=LocalExecutionConfig(
+        cache_root=Path("/path/to/hf/cache"),  # explicit, never defaulted
+        device="cuda:0",                       # explicit CUDA device
+        precision=Precision.BF16,              # explicit
+    ),
+)
+response = provider.generate(
+    ModelRequest(
+        "req-1",
+        ModelReference("huggingface", "org/model", "<40-character revision>"),
+        (ModelMessage(MessageRole.USER, "Hello"),),
+        InferenceParameters(max_output_tokens=64, do_sample=False),
+    )
+)
+```
+
+`LocalExecutionConfig` is immutable. Device and precision are never selected implicitly: no automatic detection, CPU fallback, precision conversion, FP16, quantization, offloading, or distributed execution. `cuda:0` and BF16 are candidate conditions, not verified capabilities. Unsupported values raise `ValueError` at construction. Constructing or importing the provider loads nothing.
+
+### Local-only loading and runtime isolation
+
+Every load uses the path returned by `resolve_local_snapshot(catalog, model, cache_root)`, so catalog membership, enabled state, and the exact revision are enforced. Tokenizer and model are loaded from that same path with `local_files_only=True` and `trust_remote_code=False`; the model also receives `torch_dtype` (BF16). There is no download, mutable revision, other cache, substitution, or remote code. A snapshot that resolves is not proof that the artifacts are complete or compatible; missing artifacts surface as a structured failure.
+
+Offline prerequisite: `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` must be set in the environment before the runtime is initialized, because the libraries read them at import and keep that state. The provider never sets them, mutates library constants, reloads modules, or repairs a runtime initialized online. Enforcement is fail-closed with `PROVIDER_ERROR` / `offline_not_established` and a fixed description:
+
+1. Before the runtime is initialized, both environment variables must equal `"1"`. If the Hugging Face Hub or Transformers modules are already initialized in the process, their effective state (`huggingface_hub.constants.HF_HUB_OFFLINE`, `transformers.utils.is_offline_mode()`) must already be offline.
+2. After the runtime is imported, both effective states are verified and must be exactly `True`, before any tokenizer or model is loaded. An unavailable, failing, or non-boolean reading is indeterminate and rejected.
+
+Recovery is to start a fresh Python process with the offline configuration established before runtime initialization. A correctly initialized offline runtime is accepted for sequential requests. This check complements `local_files_only=True` and the local snapshot path; it is a state check of the imported libraries, not an operating-system network sandbox, and it does not protect against third-party code that alters global runtime state. Reading the Hub flag uses `huggingface_hub`, an existing transitive dependency of Transformers; it is not declared as a direct dependency, and the resolved versions are verified in CRA-42.
+
+Transformers and PyTorch are imported only inside `_load_runtime()` in `provider.py`, when a generation executes. Importing `src.models`, constructing the provider, resolving snapshots, and looking up capabilities import neither. Only `provider.py` may import Transformers, PyTorch, or (lazily, to read the offline flag) `huggingface_hub`.
+
+### Basic generation profile
+
+Supported: one `USER` message, explicit `do_sample=False`, explicit positive `max_output_tokens`. The content is passed unchanged to the tokenizer's native chat template (`apply_chat_template` with the generation prompt, no truncation). The model is placed on the configured device with `model.to(device)`, set to evaluation mode, and run under `torch.inference_mode()` with `max_new_tokens`, `do_sample=False`, `num_beams=1`, and `num_return_sequences=1`; inert sampling settings inherited from the model's generation config are cleared. Only the generated continuation is decoded, with `skip_special_tokens=True` and `clean_up_tokenization_spaces=False`, and no other postprocessing.
+
+Unsupported conditions are rejected before any model is loaded and are never ignored: other roles, several messages, other providers, a missing native chat template, `do_sample=True`, any other common parameter, and any provider-specific option. A missing mandatory condition (`do_sample` or `max_output_tokens`) is reported as `UNSUPPORTED_CAPABILITY`, not as an unsupported parameter the caller requested.
+
+### Capability declaration
+
+`get_capabilities` requires catalog authorization and a resolvable snapshot, loads no weights, and declares only what this restricted provider path implements: text input and output, `USER` role supported, `SYSTEM` and `ASSISTANT` unsupported by this provider, `max_output_tokens` and `do_sample` supported, other common parameters unsupported. Context limit, output limit, token-usage reporting, and model-specific role support are left unknown. Failures raise `CapabilityLookupError` (`from None`).
+
+### Requested and effective evidence
+
+Success returns the requested model and parameters, the effective model (the exact authorized identity, set only after loading from that snapshot; artifacts are not hash-verified), `FinishReason.UNKNOWN` (the stop reason is not established), `APPLIED` outcomes for the two supported parameters (they were passed to the backend), and no usage measurements. Failures carry no content, effective model, or effective parameters.
+
+### Failure mapping
+
+| Condition | Representation |
+|---|---|
+| Other provider, role or message profile, missing mandatory condition, no native chat template | `UNSUPPORTED` outcome, `UNSUPPORTED_CAPABILITY` |
+| Unsupported stated parameter or option | `UNSUPPORTED` outcome, `UNSUPPORTED_PARAMETER` with an `UNSUPPORTED` parameter outcome |
+| Undeclared, disabled, or invalid model; missing snapshot or artifacts | `FAILED`, `MODEL_UNAVAILABLE` |
+| Invalid, unsafe, or unreadable cache | `FAILED`, `PROVIDER_ERROR` |
+| Offline prerequisite or runtime unavailable | `FAILED`, `PROVIDER_ERROR` |
+| Tokenizer or model loading, device placement, template, generation, or decoding failure | `FAILED`, `PROVIDER_ERROR` |
+| Out of memory (`OutOfMemoryError`, `MemoryError`) | `FAILED`, `RESOURCE_EXHAUSTED` |
+
+Descriptions are fixed English text with a stable `provider_error_code`; backend exception text, paths, prompts, and generated content are never included. Process-interruption exceptions are not caught. Comprehensive resource-failure classification belongs to CRA-41.
+
+### Temporary resource ownership
+
+Each request loads only the requested tokenizer and model, and releases its references when it ends, including on failure. Nothing is cached, pooled, reused, or retained in global state; execution is synchronous and sequential. Dropping references does not prove GPU memory reclamation. Explicit release, reuse, switching, and lifecycle management belong to CRA-41.
+
+### Verification and deferred responsibilities
+
+Behavior is verified only with synthetic catalogs and caches and runtime test doubles (`tests/models/test_local_provider.py`); no GPU, weights, runtime library, or network is used. This does not establish Transformers, PyTorch, CUDA, BF16, or model compatibility (CRA-42). Deferred: comprehensive generation conditions, `GenerationConfig` management, role compatibility, context limits, seeds, precision and attention records (CRA-40); lifecycle and measurements (CRA-41).
 
 ### Schema (version 1)
 

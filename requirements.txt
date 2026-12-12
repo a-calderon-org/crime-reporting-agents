@@ -21,8 +21,8 @@ transformers==4.46.3
 # a lower bound, not a permanent choice. The exact wheel and CUDA build are
 # selected during workstation verification.
 torch>=2.6.0
-# Needed only if model placement uses device_map; remove if CRA-39 does not.
-accelerate==1.2.1
+# Accelerate is intentionally not declared: LocalModelProvider (CRA-39) places the
+# model with direct PyTorch ``model.to(device)`` and uses no device_map.
 
 # Configuration (also in requirements-dev.txt).
 pyyaml>=6.0

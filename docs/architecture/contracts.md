@@ -959,7 +959,7 @@ Status: **Implemented** for the structured representation (`ReportSection`, `Rep
 
 | Interface | Provided by | Used by |
 |---|---|---|
-| Inference boundary | Any `ModelProvider` implementation (currently only the planned `LocalModelProvider`) | Agents |
+| Inference boundary | Any `ModelProvider` implementation (currently only `LocalModelProvider`) | Agents |
 | Agent execution | Agents | Orchestrator |
 | Orchestration | Orchestration strategies | Experimental execution |
 | Skill resolution | Skills registry | Orchestrator; agents receive resolved definitions |
