@@ -218,6 +218,9 @@ class Behavior:
         self.generated_in_inference_mode = None
         self.input_ids = None
         self.refs = []
+        self.model_refs = []
+        self.live_models_at_load = []  # Earlier models still alive at each model load.
+        self.on_model_load = lambda model: None  # Lets a test retain a loaded model.
         self.model_max_length = SENTINEL
         self.inherited = {}  # Overrides of the 4.46.3 defaults in the model's own config.
         self.config_at_load = None
@@ -295,6 +298,7 @@ def build_runtime(b: Behavior):
         def from_pretrained(cls, *args, **kwargs):
             b.events.append("model")
             b.model_args = (args, kwargs)
+            b.live_models_at_load.append(sum(ref() is not None for ref in b.model_refs))
             b.maybe_fail("model")
             model = cls()
             model.generation_config = FakeGenerationConfig(**b.inherited)
@@ -302,6 +306,8 @@ def build_runtime(b: Behavior):
             model._device = None
             b.config_at_load = model.generation_config.to_dict()
             b.refs.append(weakref.ref(model))
+            b.model_refs.append(weakref.ref(model))
+            b.on_model_load(model)
             return model
 
         def _reported(self, key, actual):

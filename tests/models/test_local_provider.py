@@ -117,7 +117,7 @@ def test_capabilities_are_conservative_and_load_no_weights(provider, monkeypatch
     assert caps.parameter_support("custom", provider_specific=True) is SupportStatus.UNKNOWN
     assert caps.max_context_tokens == 4096  # From the snapshot's config.json.
     assert caps.max_output_tokens is None
-    assert caps.token_usage_reporting is SupportStatus.UNKNOWN
+    assert caps.token_usage_reporting is SupportStatus.SUPPORTED  # Measured since CRA-41.
 
 
 @pytest.mark.parametrize(
@@ -270,7 +270,7 @@ def test_successful_generation_preserves_input_and_returns_only_the_continuation
     assert response.finish_reason is FinishReason.UNKNOWN
 
 
-def test_parameter_evidence_and_absent_measurements(provider, behavior):
+def test_parameter_evidence_and_observed_measurements(provider, behavior):
     response = provider.generate(request_for())
     outcomes = {o.name: o for o in response.parameter_outcomes if not o.provider_specific}
     assert outcomes["max_output_tokens"].status is ParameterStatus.APPLIED
@@ -281,8 +281,10 @@ def test_parameter_evidence_and_absent_measurements(provider, behavior):
     assert response.effective_parameters.do_sample is False
     assert response.effective_parameters.max_output_tokens == 16
     usage = response.usage
-    assert usage.input_tokens is None and usage.output_tokens is None
-    assert usage.total_tokens is None and usage.duration is None
+    assert usage.input_tokens.count == len(behavior.prompt_ids)
+    assert usage.output_tokens.count == len(behavior.new_ids)
+    assert usage.duration is not None
+    assert usage.total_tokens is None  # Never derived from the other two.
 
 
 def test_empty_continuation_is_an_empty_string_not_missing(provider, behavior):
@@ -424,7 +426,10 @@ def test_backend_failures_are_structured_and_sanitized(
     assert response.finish_reason is None
     assert response.effective_parameters == InferenceParameters()
     assert response.parameter_outcomes == ()
-    assert response.usage.output_tokens is None
+    if stage == "decode":  # Generation completed: what was observed is kept.
+        assert response.usage.output_tokens.count == 2
+    else:
+        assert response.usage.output_tokens is None and response.usage.duration is None
 
 
 def test_non_text_decode_result_fails(provider, behavior):
@@ -460,14 +465,16 @@ def test_generate_rejects_non_requests(provider):
         provider.get_capabilities("model")
 
 
-# --- 7.7 Temporary resource ownership ----------------------------------------------------
+# --- 7.7 Resource ownership (lifecycle: test_lifecycle.py) -------------------------------
 
 
-def test_references_are_released_after_success(provider, behavior):
+def test_only_the_resident_outlives_a_successful_request(provider, behavior):
     provider.generate(request_for())
     gc.collect()
-    assert len(behavior.refs) == 2 and all(ref() is None for ref in behavior.refs)
-    assert vars(provider).keys() == {"_catalog", "_config"}
+    assert len(behavior.refs) == 2 and all(ref() is not None for ref in behavior.refs)
+    assert provider.release() is None
+    gc.collect()
+    assert all(ref() is None for ref in behavior.refs)
 
 
 @pytest.mark.parametrize("stage", ["to", "template", "generate", "decode"])
@@ -478,12 +485,12 @@ def test_references_are_released_after_failure(provider, behavior, stage):
     assert behavior.refs and all(ref() is None for ref in behavior.refs)
 
 
-def test_sequential_requests_reload_and_do_not_reuse_models(provider, behavior):
+def test_sequential_compatible_requests_reuse_the_resident_model(provider, behavior):
     provider.generate(request_for(request_id="r1"))
     provider.generate(request_for(request_id="r2"))
-    assert behavior.events.count("tokenizer") == 2 and behavior.events.count("model") == 2
-    assert len(behavior.refs) == 4
-    assert vars(provider).keys() == {"_catalog", "_config"}  # No cache or residency state.
+    assert behavior.events.count("tokenizer") == 1 and behavior.events.count("model") == 1
+    assert behavior.events.count("generate") == 2
+    assert len(behavior.refs) == 2
 
 
 def test_only_the_requested_model_is_loaded(provider, behavior):
@@ -629,7 +636,7 @@ def test_offline_runtime_is_reused_across_sequential_requests(provider, behavior
     first = provider.generate(request_for(request_id="r1"))
     second = provider.generate(request_for(request_id="r2"))
     assert first.outcome is second.outcome is InferenceOutcome.SUCCESS
-    assert behavior.events.count("model") == 2
+    assert behavior.events.count("generate") == 2 and behavior.events.count("model") == 1
 
 
 def test_environment_is_not_modified_and_state_is_not_repaired(provider, behavior, monkeypatch):
