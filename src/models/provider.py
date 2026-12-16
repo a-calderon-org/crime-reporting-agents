@@ -61,6 +61,8 @@ exception text, path, prompt or generated content is ever included)
     decoding failure, effective precision,
     attention or device mismatch, seed not
     established or state not restored         PROVIDER_ERROR (FAILED)
+    previous model still referenced after
+    its release (``release_failed``)          PROVIDER_ERROR (FAILED)
     out of memory (``OutOfMemoryError``,
     ``MemoryError``)                          RESOURCE_EXHAUSTED (FAILED)
     ========================================  ===================================
@@ -68,16 +70,45 @@ exception text, path, prompt or generated content is ever included)
     ``generate`` returns these as ``ModelResponse``; ``get_capabilities`` raises
     ``CapabilityLookupError`` carrying the same structured failure.
 
-Resource ownership
-    Tokenizer, model and tensors live only in the local frame of one request and
-    are released when it ends, including on failure. Nothing is cached or reused.
-    Dropping references does not prove that GPU memory was reclaimed (CRA-41).
+    ``release`` returns an ``InferenceFailure`` or ``None``.
+
+Model lifecycle (CRA-41)
+    At most one model is resident per provider. It is loaded by the first request
+    that passes every check preceding weight loading, and reused only while the exact
+    model reference and the execution configuration are equal. The states are:
+
+    - *empty*: no model was loaded, or the last one is confirmed unreferenced;
+    - *resident*: a fully initialized model is published for reuse;
+    - *uncertain*: a model was dropped but is still referenced somewhere. Nothing is
+      reused and nothing is loaded until a later check confirms that it is gone.
+
+    A resident is discarded by ``release``, by a request for another model or
+    configuration, and by any failure or interruption between the first device
+    operation of a request and the end of decoding. Earlier failures do not touch it.
+    Nothing is restored, retried or substituted. Dropping references does not prove
+    that GPU memory was reclaimed. The provider is sequential and not thread-safe.
+
+Measurements (CRA-41)
+    All are ``LOCALLY_OBSERVED`` with scope ``PROVIDER_EXECUTION``; whatever was not
+    observed stays ``None``, and what was observed is kept when the request fails.
+
+    - ``input_tokens``: length of the tokenized native-template rendering given to the
+      model, including template, special and generation-prompt tokens.
+    - ``output_tokens``: token identifiers returned after the prompt, including special
+      tokens (such as end of sequence) that the decoded content omits.
+    - ``duration``: monotonic wall-clock seconds of the completed ``model.generate``
+      call only. It excludes loading, input preparation, seeding and decoding, and is
+      not GPU kernel time.
+    - ``total_tokens``: never reported; a sum would not be an observation.
 """
 
 import copy
+import gc
 import os
 import re
 import sys
+import time
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -87,10 +118,14 @@ from typing import Any
 from ..contracts.configuration import ModelCatalog
 from ..contracts.models import (
     CapabilityLookupError,
+    DurationMeasurement,
     FinishReason,
     InferenceFailure,
     InferenceFailureCategory,
     InferenceOutcome,
+    InferenceUsage,
+    MeasurementScope,
+    MeasurementSource,
     Modality,
     ModalitySupport,
     ModelCapabilities,
@@ -100,6 +135,7 @@ from ..contracts.models import (
     ParameterOutcome,
     ParameterSupport,
     SupportStatus,
+    TokenMeasurement,
 )
 from ..contracts.models import COMMON_PARAMETER_NAMES
 from ._conditions import (
@@ -198,6 +234,58 @@ class _Runtime:
     model_class: Any
 
 
+@dataclass(frozen=True)
+class _ResidencyKey:
+    """What a loaded model must match to be reused.
+
+    The reference carries provider, model and exact revision; the configuration carries
+    every caller-stated loading condition. The remaining loader arguments are constant.
+    Generation parameters are request-local and deliberately absent.
+    """
+
+    model: ModelReference
+    config: LocalExecutionConfig
+
+
+@dataclass(eq=False, repr=False)
+class _Resident:
+    """The published model with its tokenizer and the state read back at load time.
+
+    ``trusted`` is ``False`` while a request operates on the device. A resident left
+    untrusted by a failure or an interruption is discarded, never reused.
+    """
+
+    key: _ResidencyKey
+    tokenizer: Any
+    model: Any
+    precision: str | None
+    attention: str | None
+    device: str | None
+    trusted: bool = True
+
+
+@dataclass
+class _Observed:
+    """Measurements observed so far by one request; ``None`` means not observed."""
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    generation_seconds: float | None = None
+
+    def usage(self) -> InferenceUsage:
+        source, scope = MeasurementSource.LOCALLY_OBSERVED, MeasurementScope.PROVIDER_EXECUTION
+
+        def tokens(count: int | None) -> TokenMeasurement | None:
+            return None if count is None else TokenMeasurement(count, source, scope)
+
+        seconds = self.generation_seconds
+        return InferenceUsage(
+            input_tokens=tokens(self.input_tokens),
+            output_tokens=tokens(self.output_tokens),
+            duration=None if seconds is None else DurationMeasurement(seconds, source, scope),
+        )
+
+
 def _offline_failure() -> "_Failure":
     return _Failure(
         InferenceFailure(
@@ -261,7 +349,9 @@ def _load_runtime() -> _Runtime:
 
 
 def _is_resource_exhaustion(error: BaseException) -> bool:
-    return isinstance(error, MemoryError) or type(error).__name__ == "OutOfMemoryError"
+    return isinstance(error, MemoryError) or any(
+        cls.__name__ == "OutOfMemoryError" for cls in type(error).__mro__
+    )
 
 
 def _guarded(
@@ -383,6 +473,35 @@ class LocalModelProvider:
             )
         self._catalog = catalog
         self._config = execution_config
+        self._resident: _Resident | None = None
+        # The last loaded model, published or not, until it is confirmed unreferenced.
+        self._loaded: weakref.ref[Any] | None = None
+
+    # --- Lifecycle -------------------------------------------------------------------------
+
+    def release(self) -> InferenceFailure | None:
+        """Release the resident model, if any. Safe to call repeatedly.
+
+        Returns ``None`` when no model loaded by this provider is referenced any more. If
+        one still is, its release is uncertain: a ``release_failed`` failure is returned,
+        the model is no longer reusable, and no model is loaded until a later call or
+        request confirms that it is gone. ``None`` does not mean that the backend returned
+        GPU memory to the device.
+        """
+        self._resident = None
+        if self._loaded is None:
+            return None
+        if self._loaded() is not None:
+            gc.collect()  # Only reference cycles can keep a dropped model alive here.
+            if self._loaded() is not None:
+                return InferenceFailure(
+                    InferenceFailureCategory.PROVIDER_ERROR,
+                    "The previously loaded model is still referenced after its release; "
+                    "no other model is loaded while its state is uncertain.",
+                    provider_error_code="release_failed",
+                )
+        self._loaded = None
+        return None
 
     # --- Capabilities ----------------------------------------------------------------------
 
@@ -394,7 +513,8 @@ class LocalModelProvider:
         exists for the model's exact native template; everything else stays unknown.
         The context limit is the conservative value derived from the snapshot's
         ``config.json`` and ``tokenizer_config.json`` (unknown when it cannot be
-        established). Output limit and token-usage reporting remain unknown.
+        established). Token usage is reported by ``generate``; the output limit remains
+        unknown.
         """
         if not isinstance(model, ModelReference):
             raise TypeError(f"model must be a ModelReference, got {type(model).__name__}")
@@ -416,6 +536,7 @@ class LocalModelProvider:
                 for name in COMMON_PARAMETER_NAMES
             ),
             max_context_tokens=None if limit is None else limit.tokens,
+            token_usage_reporting=supported,
         )
 
     def _authorize(self, model: ModelReference) -> tuple[Path | None, InferenceFailure | None]:
@@ -433,13 +554,20 @@ class LocalModelProvider:
         """Run one controlled generation; failures are returned, not raised."""
         if not isinstance(request, ModelRequest):
             raise TypeError(f"request must be a ModelRequest, got {type(request).__name__}")
+        observed = _Observed()
         try:
-            return self._generate(request)
-        except _Failure as signal:
-            failure, outcomes = signal.failure, signal.outcomes
-        return self._failure_response(request, failure, outcomes)
+            try:
+                return self._generate(request, observed)
+            except _Failure as signal:
+                failure, outcomes = signal.failure, signal.outcomes
+        finally:
+            # Runs after the failure, and the frames it retained, are gone. The request
+            # keeps its own failure; an uncertain release is reported by the next check.
+            if self._resident is None or not self._resident.trusted:
+                self.release()
+        return self._failure_response(request, failure, outcomes, observed.usage())
 
-    def _generate(self, request: ModelRequest) -> ModelResponse:
+    def _generate(self, request: ModelRequest, observed: _Observed) -> ModelResponse:
         plan = self._check_profile(request)  # Raises before any model is touched.
         path, failure = self._authorize(request.model)
         if failure is not None:
@@ -455,7 +583,7 @@ class LocalModelProvider:
             "The inference runtime is unavailable or incompatible.",
         )
         _verify_effective_offline()  # Before any tokenizer or model artifact is loaded.
-        return self._run(request, plan, runtime, path, architectural_limit)
+        return self._run(request, plan, runtime, path, architectural_limit, observed)
 
     def _check_profile(self, request: ModelRequest) -> DecodingPlan:
         if request.model.provider_id != OPERATIONAL_PROVIDER_ID:
@@ -474,19 +602,28 @@ class LocalModelProvider:
         runtime: _Runtime,
         snapshot: Path,
         architectural_limit: int,
+        observed: _Observed,
     ) -> ModelResponse:
-        """Load, generate and decode. All runtime objects stay local to this frame."""
-        tokenizer = model = encoded = inputs = output = resolved = generated = None
+        """Validate, obtain the resident model, generate and decode.
+
+        Only the resident outlives this frame; every other runtime object is local to it.
+        """
+        resident = tokenizer = model = encoded = inputs = output = resolved = generated = None
         location = str(snapshot)
+        key = _ResidencyKey(request.model, self._config)
         try:
-            tokenizer = _guarded(
-                lambda: runtime.tokenizer_class.from_pretrained(
-                    location, local_files_only=True, trust_remote_code=False
-                ),
-                "tokenizer_load_failed",
-                "The local tokenizer could not be loaded.",
-                missing_is_unavailable=True,
-            )
+            if self._resident is not None and self._resident.key == key:
+                resident = self._resident
+                tokenizer = resident.tokenizer
+            else:  # The current resident is kept until this request proves valid.
+                tokenizer = _guarded(
+                    lambda: runtime.tokenizer_class.from_pretrained(
+                        location, local_files_only=True, trust_remote_code=False
+                    ),
+                    "tokenizer_load_failed",
+                    "The local tokenizer could not be loaded.",
+                    missing_is_unavailable=True,
+                )
             if not getattr(tokenizer, "chat_template", None):
                 raise _Failure(
                     _unsupported_capability(
@@ -544,32 +681,23 @@ class LocalModelProvider:
                 "template_preparation_failed",
                 "The tokenized input could not be measured.",
             )
+            observed.input_tokens = input_tokens
             limit = effective_context_limit(
                 architectural_limit, getattr(tokenizer, "model_max_length", None)
             )
             assert limit is not None  # The architectural limit was established.
             check_context(input_tokens, plan.max_new_tokens, limit)
 
-            model = _guarded(
-                lambda: runtime.model_class.from_pretrained(
-                    location,
-                    local_files_only=True,
-                    trust_remote_code=False,
-                    torch_dtype=getattr(runtime.torch, "bfloat16"),
-                    attn_implementation=self._config.attention_implementation.value,
-                ),
-                "model_load_failed",
-                "The local model could not be loaded.",
-                missing_is_unavailable=True,
-            )
-            model = _guarded(
-                lambda: model.to(self._config.device),
-                "device_placement_failed",
-                "The model could not be placed on the configured device.",
-            )
-            _guarded(model.eval, "model_eval_failed", "The model could not enter evaluation mode.")
-            precision, attention, device = self._effective_state(model, runtime)
+            if resident is None:
+                failure = self.release()  # Never two models: release before loading.
+                if failure is not None:
+                    raise _Failure(failure)
+                resident = self._load_resident(key, tokenizer, runtime, location)
+                self._resident = resident  # Published only once fully initialized.
+            model = resident.model
 
+            # From here until decoding ends, a failure leaves the backend state unproven.
+            resident.trusted = False
             inputs = _guarded(
                 lambda: {key: value.to(self._config.device) for key, value in encoded.items()},
                 "device_placement_failed",
@@ -583,7 +711,10 @@ class LocalModelProvider:
 
             def run_generation() -> Any:
                 with runtime.torch.inference_mode():
-                    return model.generate(**inputs, generation_config=resolved)
+                    started = time.perf_counter()
+                    result = model.generate(**inputs, generation_config=resolved)
+                    observed.generation_seconds = time.perf_counter() - started
+                return result
 
             def generate() -> Any:
                 return _guarded(run_generation, "generation_failed", "Text generation failed.")
@@ -596,6 +727,7 @@ class LocalModelProvider:
             def decode() -> str:
                 prompt_length = inputs["input_ids"].shape[-1]
                 continuation = output[0][prompt_length:]
+                observed.output_tokens = len(continuation)
                 text = tokenizer.decode(
                     continuation, skip_special_tokens=True, clean_up_tokenization_spaces=False
                 )
@@ -604,11 +736,12 @@ class LocalModelProvider:
                 return text
 
             generated = _guarded(decode, "decoding_failed", "Generated tokens could not be decoded.")
+            resident.trusted = True
             facts = ExecutionFacts(
                 strategy=expected_mode(plan),
-                weight_precision=precision,
-                attention_implementation=attention,
-                device=device,
+                weight_precision=resident.precision,
+                attention_implementation=resident.attention,
+                device=resident.device,
                 eos_token_id=special_token_value(getattr(resolved, "eos_token_id", None)),
                 pad_token_id=special_token_value(getattr(resolved, "pad_token_id", None)),
                 inherited=read_inherited(resolved),
@@ -618,11 +751,41 @@ class LocalModelProvider:
                 num_return_sequences=resolved.num_return_sequences,
                 return_dict_in_generate=resolved.return_dict_in_generate,
             )
-            return self._success_response(request, plan, facts, generated)
+            return self._success_response(request, plan, facts, generated, observed.usage())
         finally:
-            # Release every reference held by this request, on success and on failure.
-            tokenizer = model = encoded = inputs = output = None  # noqa: F841
+            # Drop every reference held by this request, on success and on failure.
+            resident = tokenizer = model = encoded = inputs = output = None  # noqa: F841
             resolved = generated = None  # noqa: F841
+
+    def _load_resident(
+        self, key: _ResidencyKey, tokenizer: Any, runtime: _Runtime, location: str
+    ) -> _Resident:
+        """Load, place and verify one model. Nothing is published here."""
+        model = None
+        try:
+            model = _guarded(
+                lambda: runtime.model_class.from_pretrained(
+                    location,
+                    local_files_only=True,
+                    trust_remote_code=False,
+                    torch_dtype=getattr(runtime.torch, "bfloat16"),
+                    attn_implementation=key.config.attention_implementation.value,
+                ),
+                "model_load_failed",
+                "The local model could not be loaded.",
+                missing_is_unavailable=True,
+            )
+            self._loaded = weakref.ref(model)  # Tracked even if initialization fails.
+            model = _guarded(
+                lambda: model.to(key.config.device),
+                "device_placement_failed",
+                "The model could not be placed on the configured device.",
+            )
+            _guarded(model.eval, "model_eval_failed", "The model could not enter evaluation mode.")
+            precision, attention, device = self._effective_state(model, runtime)
+            return _Resident(key, tokenizer, model, precision, attention, device)
+        finally:
+            model = None  # noqa: F841
 
     def _effective_state(
         self, model: Any, runtime: _Runtime
@@ -709,7 +872,11 @@ class LocalModelProvider:
 
     @staticmethod
     def _success_response(
-        request: ModelRequest, plan: DecodingPlan, facts: ExecutionFacts, content: str
+        request: ModelRequest,
+        plan: DecodingPlan,
+        facts: ExecutionFacts,
+        content: str,
+        usage: InferenceUsage,
     ) -> ModelResponse:
         effective_parameters, outcomes = build_evidence(plan, facts)
         return ModelResponse(
@@ -722,13 +889,15 @@ class LocalModelProvider:
             finish_reason=FinishReason.UNKNOWN,  # The actual stop reason is not established.
             effective_parameters=effective_parameters,
             parameter_outcomes=outcomes,
+            usage=usage,
         )
 
     @staticmethod
     def _failure_response(
         request: ModelRequest,
         failure: InferenceFailure,
-        outcomes: tuple[ParameterOutcome, ...] = (),
+        outcomes: tuple[ParameterOutcome, ...],
+        usage: InferenceUsage,
     ) -> ModelResponse:
         unsupported = failure.category in (
             InferenceFailureCategory.UNSUPPORTED_CAPABILITY,
@@ -740,6 +909,7 @@ class LocalModelProvider:
             outcome=InferenceOutcome.UNSUPPORTED if unsupported else InferenceOutcome.FAILED,
             requested_parameters=request.parameters,
             parameter_outcomes=outcomes,
+            usage=usage,
             failure=failure,
         )
 

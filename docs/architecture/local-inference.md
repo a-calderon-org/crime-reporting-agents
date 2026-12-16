@@ -2,7 +2,7 @@
 
 This document records the approved Phase 03 design for local model inference and the preparation made in CRA-37. It distinguishes what exists from what is approved and not yet built.
 
-**Current state:** the [local model catalog](#local-model-catalog) (CRA-38), the [`LocalModelProvider`](#localmodelprovider) (CRA-39), and its [controlled inference conditions](#controlled-inference-conditions) (CRA-40, implemented locally and pending owner review) exist. Model lifecycle and measurements (CRA-41) do not. The provider is verified only through test doubles: Transformers and PyTorch are not installed in the development environment, and no model has been downloaded, loaded, or run. Functional compatibility is unverified until CRA-42.
+**Current state:** the [local model catalog](#local-model-catalog) (CRA-38), the [`LocalModelProvider`](#localmodelprovider) (CRA-39), its [controlled inference conditions](#controlled-inference-conditions) (CRA-40), and its [model lifecycle](#model-lifecycle) and [inference measurements](#inference-measurements) (CRA-41, implemented locally and pending owner review) exist. The provider is verified only through test doubles: Transformers and PyTorch are not installed in the development environment, and no model has been downloaded, loaded, or run. Functional compatibility is unverified until CRA-42.
 
 ## Scope and Principle
 
@@ -92,7 +92,7 @@ Neither file is a fully locked environment: only direct dependencies are pinned 
 
 ## Approved Requirements for Later Work Items
 
-These are requirements for later implementation. Those assigned to CRA-40 are implemented in the [controlled inference conditions](#controlled-inference-conditions); the others are not current behavior.
+These are requirements for later implementation. Those assigned to CRA-40 are implemented in the [controlled inference conditions](#controlled-inference-conditions), and measurement in the [inference measurements](#inference-measurements), except for the loading time noted there; the others are not current behavior.
 
 - **Explicit parameters.** Record the effective generation parameters actually used. Where the backend supplies a default, state it explicitly rather than leaving it implicit.
 - **Chat templates.** Use each model's own chat template.
@@ -113,7 +113,7 @@ Implemented in CRA-38 by `src/models/` (`configuration.py`, `resolution.py`). It
 
 ## LocalModelProvider
 
-Implemented in CRA-39 by `src/models/provider.py` and exported from `src/models`. One concrete class structurally conforming to the existing `ModelProvider` protocol (`get_capabilities`, `generate`); no protocol, contract, factory, registry, gateway, or second provider was added. Consumers see only `ModelRequest` and `ModelResponse`.
+Implemented in CRA-39 by `src/models/provider.py` and exported from `src/models`. One concrete class structurally conforming to the existing `ModelProvider` protocol (`get_capabilities`, `generate`), plus its own `release` (CRA-41); no protocol, contract, factory, registry, gateway, or second provider was added. Consumers see only `ModelRequest` and `ModelResponse`.
 
 ### Construction and execution configuration
 
@@ -225,7 +225,7 @@ A supported sequence is an optional leading `SYSTEM` message followed by strictl
 
 #### Context-limit enforcement
 
-Before any weights are loaded, with the tokenized template output (including its special tokens and the generation prompt): `input_tokens + max_output_tokens <= effective_context_limit`. An excess is `CONTEXT_LIMIT_EXCEEDED` (`FAILED`); nothing is truncated, reduced, or substituted. Token counts are used only for this check and are not reported as usage (CRA-41).
+Before any weights are loaded, with the tokenized template output (including its special tokens and the generation prompt): `input_tokens + max_output_tokens <= effective_context_limit`. An excess is `CONTEXT_LIMIT_EXCEEDED` (`FAILED`); nothing is truncated, reduced, or substituted. The same input count is reported as [usage](#inference-measurements).
 
 The limit is derived from authorized snapshot metadata, never invented:
 
@@ -266,13 +266,10 @@ The model loads with explicit `torch_dtype` BF16 and `attn_implementation="eager
 | Invalid, unsafe, or unreadable cache | `FAILED`, `PROVIDER_ERROR` |
 | Offline prerequisite or runtime unavailable | `FAILED`, `PROVIDER_ERROR` |
 | Tokenizer or model loading, device placement, template, tokenization, generation configuration, seeding or restoration, generation, or decoding failure; effective precision, attention, or device mismatch | `FAILED`, `PROVIDER_ERROR` |
-| Out of memory (`OutOfMemoryError`, `MemoryError`) | `FAILED`, `RESOURCE_EXHAUSTED` |
+| Previous model still referenced after its release (`release_failed`) | `FAILED`, `PROVIDER_ERROR` |
+| Out of memory (`OutOfMemoryError` or a subclass, `MemoryError`) | `FAILED`, `RESOURCE_EXHAUSTED` |
 
-Descriptions are fixed English text with a stable `provider_error_code`; backend exception text, paths, prompts, and generated content are never included. Process-interruption exceptions are not caught. Comprehensive resource-failure classification belongs to CRA-41.
-
-#### Temporary resource ownership
-
-Each request loads only the requested tokenizer and model, and releases its references when it ends, including on failure. Nothing is cached, pooled, reused, or retained in global state; execution is synchronous and sequential. Dropping references does not prove GPU memory reclamation. Explicit release, reuse, switching, and lifecycle management belong to CRA-41.
+Descriptions are fixed English text with a stable `provider_error_code`; backend exception text, paths, prompts, and generated content are never included. Process-interruption exceptions are not caught. The `provider_error_code` identifies the stage, so exhaustion while loading, placing, and generating stays distinguishable. Exhaustion is recognized by exception type only, never by message text, so a backend that reports it as a generic error is a `PROVIDER_ERROR`. The effect of each failure on the loaded model is described in [model lifecycle](#model-lifecycle).
 
 #### Reproducibility limitations
 
@@ -304,7 +301,46 @@ response = provider.generate(ModelRequest("req-1", model, messages, sampled))
 
 Behavior is verified only with synthetic catalogs and caches and runtime test doubles (`tests/models/`, with `runtime_doubles.py` reflecting the relevant 4.46.3 behavior); no GPU, weights, runtime library, or network is used. This does not establish Transformers, PyTorch, CUDA, BF16, or model compatibility.
 
-CRA-42 must confirm with the real runtime: installed versions against the reviewed 4.46.3 behavior (`GenerationConfig.update`, `get_generation_mode`, explicit `generation_config`, logits-processor activation, `apply_chat_template`); the actual cached templates and roles of Gemma 2 and Llama 3.2 (unknown here) and Mistral's reviewed template; real `config.json` and tokenizer limits of the three models; that `model.dtype`, `config._attn_implementation`, and `model.device` report as assumed; eager attention and BF16 on CUDA, including Gemma 2's sliding-window and hybrid-cache behavior; seeding behavior of `torch.cuda.manual_seed` and state restoration; that offline loading makes no network request; and functional inference. Deferred to CRA-41: lifecycle and measurements.
+CRA-42 must confirm with the real runtime: installed versions against the reviewed 4.46.3 behavior (`GenerationConfig.update`, `get_generation_mode`, explicit `generation_config`, logits-processor activation, `apply_chat_template`); the actual cached templates and roles of Gemma 2 and Llama 3.2 (unknown here) and Mistral's reviewed template; real `config.json` and tokenizer limits of the three models; that `model.dtype`, `config._attn_implementation`, and `model.device` report as assumed; eager attention and BF16 on CUDA, including Gemma 2's sliding-window and hybrid-cache behavior; seeding behavior of `torch.cuda.manual_seed` and state restoration; that offline loading makes no network request; functional inference; that a dropped model is actually unreferenced and its GPU memory reusable before the next load, including any cache the backend keeps on the model between requests; that a reused model behaves like a freshly loaded one; and that the returned sequence and the generation duration mean what [inference measurements](#inference-measurements) states on CUDA.
+
+### Model lifecycle
+
+Implemented in CRA-41 inside `LocalModelProvider`. At most one model is resident per provider; execution is sequential, and the provider is not thread-safe.
+
+| State | Meaning | Next request |
+|---|---|---|
+| Empty | No model was loaded, or the last one is confirmed unreferenced | Loads |
+| Resident | A loaded, placed, and verified model is published with its tokenizer | Reuses it if compatible, otherwise releases it and then loads |
+| Uncertain | A model was dropped but something still references it | Repeats the check; `release_failed` and no load until the model is gone |
+
+- **Loading.** Construction and capability lookup load nothing. The first request that passes the parameter, role, authorization, offline, template, and context checks loads the model. It is published only after placement, evaluation mode, and the effective-state check succeed.
+- **Compatibility key.** The exact `ModelReference` (provider, model, revision) and the whole `LocalExecutionConfig` (cache root, device, precision, attention implementation). The other loader arguments are constant. Generation parameters are request-local and not part of the key. Precision, attention, and device are read back at load, and that reading is the evidence of every request served by the same instance.
+- **Switching.** An incompatible request is validated first, with its own tokenizer, so a rejected request leaves the resident untouched. The resident is then released before the replacement is loaded. If loading fails, no model is resident and the previous one is not restored. Two tokenizers, never two models, can exist briefly during validation.
+- **Release.** `LocalModelProvider.release()` is idempotent and safe when nothing is loaded. It belongs to the concrete class; the `ModelProvider` protocol is unchanged. It drops the references, runs a garbage collection only if the model is still alive, and returns `None` or an `InferenceFailure` (`PROVIDER_ERROR`, `release_failed`).
+- **Memory.** `None` from `release()` means that the Python model object is gone, not that GPU memory was returned to the device. The CUDA cache is not emptied. A model object that fails inside the backend loader, before it is returned, cannot be tracked.
+
+| Failure | Resident model |
+|---|---|
+| Request rejected, or any failure before the first device operation (authorization, offline state, template, tokenization, context limit) | Kept |
+| Replacement loading, placement, or verification | None: the previous one was already released and the new one is never published |
+| Input placement, generation configuration, random state, generation (including out of memory), or decoding; interruption during any of them | Discarded, because the backend state is not proven safe |
+
+Discarding is conservative: some of these failures would leave the model usable, at the cost of one reload by the next request. Nothing is retried. A request reports its own failure; if the cleanup after it is uncertain, the next `release()` or loading attempt reports `release_failed`.
+
+### Inference measurements
+
+Implemented in CRA-41 through the existing `InferenceUsage`. Every measurement is `LOCALLY_OBSERVED` with scope `PROVIDER_EXECUTION`.
+
+| Field | Definition |
+|---|---|
+| `input_tokens` | Length of the tokenized native-template rendering given to the model, including template, special, and generation-prompt tokens. The same count is used for the context limit. |
+| `output_tokens` | Token identifiers returned after the prompt, including special tokens such as end of sequence, which the returned text omits. It is not the token count of the returned text. |
+| `duration` | Wall-clock seconds of the completed `model.generate` call, from the monotonic `time.perf_counter`. |
+| `total_tokens` | Never reported: a sum would not be an observation. |
+
+`duration` excludes model loading, input preparation, seeding, and decoding. It is host time, not GPU kernel time: no CUDA synchronization is forced. `InferenceUsage` has a single duration, so loading time and total request time are not reported; they are not mixed into this value. The separate loading time listed in the [requirements](#approved-requirements-for-later-work-items) therefore remains unrecorded under the current contract.
+
+An unavailable measurement is `None`; zero is only an observed zero, such as an empty continuation. A failed request keeps what was observed before the failure: for example, a context-limit rejection reports `input_tokens`, and a decoding failure also reports `output_tokens` and `duration`. A generation that fails has no duration. Because usage is now reported, `get_capabilities` declares `token_usage_reporting` as `SUPPORTED`.
 
 ### Schema (version 1)
 
@@ -417,8 +453,8 @@ Replacement sequence:
 1. CRA-37: preserve the legacy files and document this strategy.
 2. CRA-38: introduce the validated local model catalog (implemented locally; the legacy files stay unchanged).
 3. CRA-39: introduce the concrete local provider.
-4. CRA-40: controlled inference conditions (implemented locally; pending owner review).
-5. CRA-41: complete lifecycle, measurement, and failure handling.
+4. CRA-40: controlled inference conditions (implemented).
+5. CRA-41: complete lifecycle, measurement, and failure handling (implemented locally; pending owner review).
 6. CRA-42: verify functional replacement.
 7. CRA-43: retire obsolete legacy components where replacement has been established.
 

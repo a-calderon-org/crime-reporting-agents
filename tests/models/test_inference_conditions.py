@@ -751,7 +751,7 @@ def test_adjusted_is_never_used_and_finish_reason_stays_unknown(provider, behavi
         assert response.outcome is InferenceOutcome.SUCCESS
         assert all(o.status is not ParameterStatus.ADJUSTED for o in response.parameter_outcomes)
         assert response.finish_reason.value == "unknown"
-        assert response.usage.input_tokens is None
+        assert response.usage.total_tokens is None  # Not observed, so never reported.
 
 
 def test_evidence_exposes_no_prompt_output_path_or_backend_object(provider, behavior, cache):
@@ -1027,6 +1027,7 @@ def test_a_tokenization_failure_is_a_structured_provider_error(provider, behavio
 def test_different_inherited_values_produce_distinguishable_evidence(provider, behavior):
     behavior.inherited.update({"no_repeat_ngram_size": 2, "bad_words_ids": [[5]]})
     first = provider.generate(request_for())
+    assert provider.release() is None  # The native configuration is read at model load.
     behavior.inherited.update({"no_repeat_ngram_size": 4, "bad_words_ids": [[6]]})
     second = provider.generate(request_for())
     assert options(first)["inherited_no_repeat_ngram_size"] == 2

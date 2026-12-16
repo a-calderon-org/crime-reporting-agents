@@ -56,7 +56,7 @@ The components operate within a **single Python process** and call one another t
 | 6 | Conclusion Agent | Produces the closing section | Agent contract implemented; later phases (agent) |
 | 7 | Skills registry and declarative skills | Supplies versioned `SKILL.md` instructions to agents | Skill contracts implemented; later phases (registry and skills) |
 | 8 | Model provider boundary | Single inference boundary used by agents: the `ModelProvider` protocol | Model abstraction contracts implemented |
-| 9 | Local model provider | One concrete `ModelProvider`, `LocalModelProvider`, running Transformers and PyTorch locally | Implemented in Phase 03 (CRA-39, CRA-40) with controlled inference conditions; verified only with test doubles. `src/model_runner.py` is a legacy reference only. See [local-inference.md](local-inference.md) |
+| 9 | Local model provider | One concrete `ModelProvider`, `LocalModelProvider`, running Transformers and PyTorch locally | Implemented in Phase 03 (CRA-39, CRA-40, CRA-41) with controlled inference conditions, single-model lifecycle, and inference measurements; verified only with test doubles. `src/model_runner.py` is a legacy reference only. See [local-inference.md](local-inference.md) |
 | 10 | Report assembly and export | Combines sections into a report and serializes it as JSON, PDF, or DOCX | Report structure contracts implemented; later phases (assembly and export) |
 | 11 | Experimental execution infrastructure | Runs configured experiments and benchmarks | Configuration and experiment contracts implemented; draft declarations; later phases (runner) |
 | 12 | Independent evaluation and human review | Assesses generated artifacts outside the generation workflow | Planned: later phases |
