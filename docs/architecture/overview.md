@@ -56,7 +56,7 @@ The components operate within a **single Python process** and call one another t
 | 6 | Conclusion Agent | Produces the closing section | Agent contract implemented; later phases (agent) |
 | 7 | Skills registry and declarative skills | Supplies versioned `SKILL.md` instructions to agents | Skill contracts implemented; later phases (registry and skills) |
 | 8 | Model provider boundary | Single inference boundary used by agents: the `ModelProvider` protocol | Model abstraction contracts implemented |
-| 9 | Local model provider | One concrete `ModelProvider`, `LocalModelProvider`, running Transformers and PyTorch locally | Implemented in Phase 03 (CRA-39) with a restricted basic generation profile; verified only with test doubles. `src/model_runner.py` is a legacy reference only. See [local-inference.md](local-inference.md) |
+| 9 | Local model provider | One concrete `ModelProvider`, `LocalModelProvider`, running Transformers and PyTorch locally | Implemented in Phase 03 (CRA-39, CRA-40) with controlled inference conditions; verified only with test doubles. `src/model_runner.py` is a legacy reference only. See [local-inference.md](local-inference.md) |
 | 10 | Report assembly and export | Combines sections into a report and serializes it as JSON, PDF, or DOCX | Report structure contracts implemented; later phases (assembly and export) |
 | 11 | Experimental execution infrastructure | Runs configured experiments and benchmarks | Configuration and experiment contracts implemented; draft declarations; later phases (runner) |
 | 12 | Independent evaluation and human review | Assesses generated artifacts outside the generation workflow | Planned: later phases |
@@ -76,7 +76,7 @@ flowchart LR
         AGENTS["Introduction, Development,<br/>and Conclusion agents"]
         SKILLS["Skills registry<br/>and declarative skills"]
         PB["ModelProvider<br/>boundary"]
-        LOCAL["LocalModelProvider<br/>(implemented, basic profile)"]
+        LOCAL["LocalModelProvider<br/>(implemented, controlled conditions)"]
         ASM["Report assembly<br/>and export"]
         IN --> CTX
         CTX --> ORCH
@@ -146,7 +146,7 @@ The repository contains a minimal foundation and the domain, model abstraction, 
 | `config/experiments/` | Draft declarations | Three preliminary experiment configurations. Nothing loads or executes them. See [configuration.md](configuration.md#preliminary-experimental-configurations). |
 | `config/architectures/`, `config/budgets/` | Draft declarations | Three architecture variants and two budget modes with open decisions. Nothing loads them. |
 | `.github/workflows/ci.yml` | Implemented | Static Validation and Contract Tests jobs. Both are required status checks for `main`. |
-| [Local inference foundation](local-inference.md) | Local model catalog and basic provider implemented | Approved Phase 03 design, environments, dependency status, replacement strategy, and the implemented local model catalog (`src/models/`). `LocalModelProvider` implements a restricted basic profile, verified only with test doubles. Provisional runtime dependencies are declared in `requirements.txt` and not yet verified. |
+| [Local inference foundation](local-inference.md) | Local model catalog and provider implemented | Approved Phase 03 design, environments, dependency status, replacement strategy, and the implemented local model catalog (`src/models/`). `LocalModelProvider` implements controlled inference conditions, verified only with test doubles. Provisional runtime dependencies are declared in `requirements.txt` and not yet verified. |
 | Architectural documentation | Implemented (this directory) | Describes the target architecture. It is documentation, not code. |
 | Everything else in the component table above | Not implemented | See the statuses in the table. |
 

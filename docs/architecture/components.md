@@ -61,7 +61,7 @@ Each agent receives explicitly defined context, an assigned model reference, and
 - **Responsibility (approved design, Phase 03):** one concrete implementation of `ModelProvider`, named `LocalModelProvider`, executing inference exclusively on local model artifacts with Hugging Face Transformers on PyTorch, the only inference engine. It isolates everything specific to that runtime, including device handling, numerical precision, chat templates, and tokenization. Several configurable local models are served sequentially, one loaded at a time. See [local-inference.md](local-inference.md).
 - **Boundary:** only the local provider may depend on Transformers or PyTorch. It performs no automatic downloads, fallback, retries, input truncation, or parameter adjustment during inference. Small internal modules for configuration, parameter handling, model lifecycle, measurements, and structured failures are responsibilities of the provider, not additional routing layers.
 - **Future extensibility:** other `ModelProvider` implementations, such as a remote one, remain architecturally possible because consumers depend only on the protocol. Any such implementation requires separate authorization and is outside the current scope.
-- **Current state:** `LocalModelProvider` is implemented (CRA-39, `src/models/provider.py`) with a restricted basic generation profile, verified only with test doubles; comprehensive conditions, lifecycle, and measurements are deferred (CRA-40, CRA-41). `src/model_runner.py` is a legacy technical reference, is not the provider, and is replaced under the [controlled replacement strategy](local-inference.md#legacy-replacement-strategy).
+- **Current state:** `LocalModelProvider` is implemented (CRA-39, `src/models/provider.py`) with controlled inference conditions (CRA-40, with the private `src/models/_conditions.py`), verified only with test doubles; lifecycle and measurements are deferred (CRA-41). `src/model_runner.py` is a legacy technical reference, is not the provider, and is replaced under the [controlled replacement strategy](local-inference.md#legacy-replacement-strategy).
 
 ### 10. Report Assembly and Export
 
@@ -112,7 +112,7 @@ flowchart TD
     AGENTS["Agents"]
     SKILLS["Skills registry"]
     PB["ModelProvider boundary"]
-    LOCAL["LocalModelProvider<br/>(implemented, basic profile)"]
+    LOCAL["LocalModelProvider<br/>(implemented, controlled conditions)"]
     ENGINE["Transformers and PyTorch"]
     IN["Input layer"]
     CTX["Conversation state and case context"]
@@ -142,7 +142,7 @@ flowchart TD
 
 Notes on reading the graph:
 
-- Agents reach models only through the `ModelProvider` boundary, which belongs to `CON` (`PB` is shown for clarity). The orchestrator supplies a provider to agents at run time; no agent imports `LOCAL` or `ENGINE`. The intended inference direction is: future consumers, the `ModelProvider` boundary, `LocalModelProvider`, then Transformers and PyTorch. `LOCAL` is implemented with a restricted basic profile; functional model compatibility is unverified.
+- Agents reach models only through the `ModelProvider` boundary, which belongs to `CON` (`PB` is shown for clarity). The orchestrator supplies a provider to agents at run time; no agent imports `LOCAL` or `ENGINE`. The intended inference direction is: future consumers, the `ModelProvider` boundary, `LocalModelProvider`, then Transformers and PyTorch. `LOCAL` is implemented with controlled inference conditions; functional model compatibility is unverified.
 - The input layer and the conversation state feed the orchestrator through the case-context contract; neither depends on any agent.
 - Evaluation has no inbound arrow from any generation component, and no generation component has an arrow to evaluation. Evaluation reads artifacts through the trace and artifact contracts.
 - The trace and error contracts are part of `CON`. Records flow out of generation; no component reads them back, and the orchestration package keeps its own minimal `OrchestrationTraceSink` without depending on them.

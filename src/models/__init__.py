@@ -19,7 +19,7 @@ from .configuration import (
     UnsupportedProviderError,
     load_model_catalog,
 )
-from .provider import LocalExecutionConfig, LocalModelProvider, Precision
+from .provider import AttentionImplementation, LocalExecutionConfig, LocalModelProvider, Precision
 from .resolution import (
     CacheAccessError,
     DisabledModelError,
@@ -31,6 +31,7 @@ from .resolution import (
 )
 
 __all__ = [
+    "AttentionImplementation",
     "CacheAccessError",
     "CatalogConfigurationError",
     "DisabledModelError",

@@ -3,22 +3,35 @@
 Only the runtime loader (``_load_runtime``) is replaced; the provider's own
 authorization, request validation, loading decisions and response construction
 are the real implementation. No GPU, weights, runtime library or network is used.
+The doubles live in ``runtime_doubles.py`` and the fixtures in ``conftest.py``.
 """
 
 import dataclasses
 import gc
 import inspect
 import sys
-import types
-import weakref
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from synthetic_models import REV_A, REV_B, make_snapshot
+from runtime_doubles import (
+    BASIC,
+    CATALOG,
+    DISABLED,
+    MODEL,
+    MODEL_ID,
+    PROMPT,
+    UNDECLARED,
+    FakeGenerationConfig,
+    FakeIds,
+    GenerateOutput,
+    Mode,
+    OfflineModules,
+    assert_unsupported,
+    request_for,
+)
+from synthetic_models import REV_A, REV_B
 
 import src.models.provider as provider_module
-from src.contracts.configuration import ModelCatalog, ModelCatalogEntry
 from src.contracts.models import (
     CapabilityLookupError,
     FinishReason,
@@ -30,292 +43,11 @@ from src.contracts.models import (
     ModelMessage,
     ModelProvider,
     ModelReference,
-    ModelRequest,
     ModelResponse,
     ParameterStatus,
     SupportStatus,
 )
 from src.models import LocalExecutionConfig, LocalModelProvider, Precision
-
-MODEL_ID = "org/model-a"
-MODEL = ModelReference("huggingface", MODEL_ID, REV_A)
-DISABLED = ModelReference("huggingface", "org/model-b", REV_B)
-UNDECLARED = ModelReference("huggingface", "org/model-c", REV_A)
-PROMPT = "  Report: \n\tstolen bicycle, 5th Ave.  \n"
-CATALOG = ModelCatalog(
-    "test_catalog",
-    "1.0.0",
-    (ModelCatalogEntry("alpha", MODEL, True), ModelCatalogEntry("off", DISABLED, False)),
-)
-BASIC = InferenceParameters(max_output_tokens=16, do_sample=False)
-
-
-# --- Runtime test doubles ----------------------------------------------------------------
-
-# Inherited generation configuration of the fake model: Transformers 4.46.3 defaults
-# for the fields that influence generation-mode selection (GenerationConfig).
-DEFAULT_GENERATION_CONFIG = {
-    "do_sample": False,
-    "num_beams": 1,
-    "num_return_sequences": 1,
-    "return_dict_in_generate": False,
-    "temperature": 1.0,
-    "top_p": 1.0,
-    "top_k": 50,
-    "penalty_alpha": None,
-    "constraints": None,
-    "force_words_ids": None,
-    "prompt_lookup_num_tokens": None,
-    "dola_layers": None,
-    "early_stopping": False,
-    "num_beam_groups": 1,
-    "diversity_penalty": 0.0,
-    "length_penalty": 1.0,
-    "repetition_penalty": 1.0,
-    "max_new_tokens": None,
-}
-
-
-def generation_mode(cfg):
-    """Mode selection as documented by GenerationConfig.get_generation_mode (4.46.3)."""
-    if cfg["constraints"] is not None or cfg["force_words_ids"] is not None:
-        mode = "constrained_beam_search"
-    elif cfg["num_beams"] == 1:
-        if cfg["do_sample"] is False:
-            if (cfg["top_k"] or 0) > 1 and (cfg["penalty_alpha"] or 0) > 0:
-                mode = "contrastive_search"
-            else:
-                mode = "greedy_search"
-        else:
-            mode = "sample"
-    elif cfg["num_beam_groups"] > 1:
-        mode = "group_beam_search"
-    else:
-        mode = "beam_sample" if cfg["do_sample"] else "beam_search"
-    if mode in ("greedy_search", "sample"):
-        if cfg["prompt_lookup_num_tokens"] is not None:
-            mode = "assisted_generation"
-        if cfg["dola_layers"] is not None:
-            mode = "dola_generation"
-    return mode
-
-
-class GenerateOutput:
-    """Stand-in for a ModelOutput: indexing by integer returns the first field."""
-
-    def __init__(self, sequences):
-        self.sequences = sequences
-
-    def __getitem__(self, index):
-        return (self.sequences,)[index]
-
-
-class FakeIds:
-    def __init__(self, n):
-        self.shape = (1, n)
-        self.devices = []
-
-    def to(self, device):
-        self.devices.append(device)
-        return self
-
-
-class Behavior:
-    """Mutable switchboard and call recorder shared by the doubles."""
-
-    def __init__(self):
-        self.events = []
-        self.fail = {}  # stage -> exception instance
-        self.template = "{{ chat }}"
-        self.prompt_ids = [1, 2, 3]
-        self.new_ids = [7, 8]
-        self.decoded = "generated text  \n"
-        self.tokenizer_args = None
-        self.model_args = None
-        self.template_call = None
-        self.generate_kwargs = None
-        self.decode_call = None
-        self.model_device = None
-        self.eval_called = False
-        self.inference_mode_active = False
-        self.generated_in_inference_mode = None
-        self.input_ids = None
-        self.refs = []
-        self.inherited = dict(DEFAULT_GENERATION_CONFIG)
-        self.effective_config = None
-        self.mode = None
-        self.beam_only_warnings = []
-
-    def maybe_fail(self, stage):
-        if stage in self.fail:
-            error = self.fail[stage]
-            raise type(error)(*error.args)  # Fresh instance: no retained traceback.
-
-
-def build_runtime(b: Behavior):
-    class Tokenizer:
-        chat_template = None
-
-        @classmethod
-        def from_pretrained(cls, *args, **kwargs):
-            b.events.append("tokenizer")
-            b.tokenizer_args = (args, kwargs)
-            b.maybe_fail("tokenizer")
-            tokenizer = cls()
-            tokenizer.chat_template = b.template
-            b.refs.append(weakref.ref(tokenizer))
-            return tokenizer
-
-        def apply_chat_template(self, conversation, **kwargs):
-            b.events.append("template")
-            b.template_call = (conversation, kwargs)
-            b.maybe_fail("template")
-            b.input_ids = FakeIds(len(b.prompt_ids))
-            return {"input_ids": b.input_ids, "attention_mask": FakeIds(len(b.prompt_ids))}
-
-        def decode(self, tokens, **kwargs):
-            b.events.append("decode")
-            b.decode_call = (list(tokens), kwargs)
-            b.maybe_fail("decode")
-            return b.decoded
-
-    class Model:
-        @classmethod
-        def from_pretrained(cls, *args, **kwargs):
-            b.events.append("model")
-            b.model_args = (args, kwargs)
-            b.maybe_fail("model")
-            model = cls()
-            b.refs.append(weakref.ref(model))
-            return model
-
-        def to(self, device):
-            b.events.append("to")
-            b.model_device = device
-            b.maybe_fail("to")
-            return self
-
-        def eval(self):
-            b.events.append("eval")
-            b.eval_called = True
-            return self
-
-        def generate(self, **kwargs):
-            b.events.append("generate")
-            b.generate_kwargs = kwargs
-            b.generated_in_inference_mode = b.inference_mode_active
-            b.maybe_fail("generate")
-            # Request-local configuration: kwargs update a copy of the inherited one.
-            cfg = dict(b.inherited)
-            cfg.update({k: v for k, v in kwargs.items() if k in cfg})
-            b.effective_config = cfg
-            b.mode = generation_mode(cfg)
-            if cfg["num_beams"] == 1:
-                neutral = {"early_stopping": False, "num_beam_groups": 1,
-                           "diversity_penalty": 0.0, "length_penalty": 1.0}
-                b.beam_only_warnings = [k for k, v in neutral.items() if cfg[k] != v]
-            if b.mode == "constrained_beam_search" and cfg["num_beams"] < 2:
-                raise RuntimeError("constrained beam search requires multiple beams")
-            sequences = [b.prompt_ids + b.new_ids]
-            if cfg["return_dict_in_generate"]:
-                return GenerateOutput(sequences)
-            return sequences
-
-    class Torch:
-        bfloat16 = "bfloat16-dtype"
-
-        @staticmethod
-        @contextmanager
-        def inference_mode():
-            b.inference_mode_active = True
-            try:
-                yield
-            finally:
-                b.inference_mode_active = False
-
-    return provider_module._Runtime(Torch, Tokenizer, Model)
-
-
-class OfflineModules:
-    """Fake already-initialized Hub and Transformers modules with adjustable state."""
-
-    def __init__(self, monkeypatch):
-        self.monkeypatch = monkeypatch
-        self.constants = types.ModuleType("huggingface_hub.constants")
-        self.constants.HF_HUB_OFFLINE = True
-        self.hub = types.ModuleType("huggingface_hub")
-        self.hub.constants = self.constants
-        self.utils = types.ModuleType("transformers.utils")
-        self.utils.is_offline_mode = lambda: True
-        self.transformers = types.ModuleType("transformers")
-        self.transformers.utils = self.utils
-
-    def install(self):
-        for name, module in (
-            ("huggingface_hub", self.hub),
-            ("huggingface_hub.constants", self.constants),
-            ("transformers", self.transformers),
-            ("transformers.utils", self.utils),
-        ):
-            self.monkeypatch.setitem(sys.modules, name, module)
-
-    def hub_online(self):
-        self.constants.HF_HUB_OFFLINE = False
-
-    def transformers_online(self):
-        self.utils.is_offline_mode = lambda: False
-
-
-@pytest.fixture
-def offline(monkeypatch):
-    modules = OfflineModules(monkeypatch)
-    modules.install()
-    return modules
-
-
-@pytest.fixture
-def behavior(monkeypatch, offline):
-    b = Behavior()
-    runtime = build_runtime(b)
-    b.runtime_loads = 0
-    b.offline = offline
-
-    def load():
-        b.runtime_loads += 1
-        return runtime
-
-    monkeypatch.setattr(provider_module, "_load_runtime", load)
-    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
-    return b
-
-
-@pytest.fixture
-def cache(tmp_path):
-    root = tmp_path / "cache"
-    root.mkdir()
-    make_snapshot(root, MODEL_ID, REV_A)
-    make_snapshot(root, "org/model-b", REV_B)
-    return root
-
-
-@pytest.fixture
-def provider(cache):
-    return LocalModelProvider(CATALOG, LocalExecutionConfig(cache, "cuda:0", Precision.BF16))
-
-
-def request_for(parameters=BASIC, messages=None, model=MODEL, request_id="req-1"):
-    messages = messages or (ModelMessage(MessageRole.USER, PROMPT),)
-    return ModelRequest(request_id, model, tuple(messages), parameters)
-
-
-def assert_unsupported(response, category, behavior=None):
-    assert response.outcome is InferenceOutcome.UNSUPPORTED
-    assert response.failure.category is category
-    assert response.content is None and response.effective_model is None
-    assert response.finish_reason is None
-    if behavior is not None:
-        assert behavior.events == []  # Nothing loaded, nothing executed.
 
 
 # --- 7.1 Construction and conformance ----------------------------------------------------
@@ -373,15 +105,18 @@ def test_capabilities_are_conservative_and_load_no_weights(provider, monkeypatch
     assert caps.input_modality_support(Modality.TEXT) is SupportStatus.SUPPORTED
     assert caps.output_modality_support(Modality.TEXT) is SupportStatus.SUPPORTED
     assert caps.input_modality_support(Modality.IMAGE) is SupportStatus.UNKNOWN
+    # No role evidence exists for this model's template: only USER is declared.
     assert caps.role_support(MessageRole.USER) is SupportStatus.SUPPORTED
-    assert caps.role_support(MessageRole.SYSTEM) is SupportStatus.UNSUPPORTED
-    assert caps.role_support(MessageRole.ASSISTANT) is SupportStatus.UNSUPPORTED
-    assert caps.parameter_support("max_output_tokens") is SupportStatus.SUPPORTED
-    assert caps.parameter_support("do_sample") is SupportStatus.SUPPORTED
-    for name in ("temperature", "top_p", "top_k", "seed", "stop_sequences", "repetition_penalty"):
+    assert caps.role_support(MessageRole.SYSTEM) is SupportStatus.UNKNOWN
+    assert caps.role_support(MessageRole.ASSISTANT) is SupportStatus.UNKNOWN
+    for name in ("max_output_tokens", "do_sample", "temperature", "top_p", "top_k", "seed",
+                 "repetition_penalty"):
+        assert caps.parameter_support(name) is SupportStatus.SUPPORTED
+    for name in ("frequency_penalty", "presence_penalty", "stop_sequences"):
         assert caps.parameter_support(name) is SupportStatus.UNSUPPORTED
     assert caps.parameter_support("custom", provider_specific=True) is SupportStatus.UNKNOWN
-    assert caps.max_context_tokens is None and caps.max_output_tokens is None
+    assert caps.max_context_tokens == 4096  # From the snapshot's config.json.
+    assert caps.max_output_tokens is None
     assert caps.token_usage_reporting is SupportStatus.UNKNOWN
 
 
@@ -430,7 +165,12 @@ def test_loaders_receive_the_exact_snapshot_and_local_only_arguments(provider, b
     assert behavior.tokenizer_args == ((snapshot,), {"local_files_only": True, "trust_remote_code": False})
     assert behavior.model_args == (
         (snapshot,),
-        {"local_files_only": True, "trust_remote_code": False, "torch_dtype": "bfloat16-dtype"},
+        {
+            "local_files_only": True,
+            "trust_remote_code": False,
+            "torch_dtype": "bfloat16-dtype",
+            "attn_implementation": "eager",
+        },
     )
     assert "device_map" not in behavior.model_args[1]
     assert behavior.model_device == "cuda:0"
@@ -508,13 +248,11 @@ def test_successful_generation_preserves_input_and_returns_only_the_continuation
     }  # Native template; no truncation or max_length requested.
     assert "truncation" not in kwargs and "max_length" not in kwargs
     assert behavior.eval_called and behavior.generated_in_inference_mode is True
-    assert behavior.generate_kwargs["max_new_tokens"] == 16
-    assert behavior.generate_kwargs["do_sample"] is False
-    assert behavior.generate_kwargs["num_beams"] == 1
-    assert behavior.generate_kwargs["num_return_sequences"] == 1
-    assert set(behavior.generate_kwargs) == {
-        "input_ids", "attention_mask", "max_new_tokens", *provider_module._GREEDY_GENERATION_ARGUMENTS,
-    }
+    # Only the inputs and one explicit request-local configuration reach generate().
+    assert set(behavior.generate_kwargs) == {"input_ids", "attention_mask", "generation_config"}
+    config = behavior.effective_config
+    assert config["max_new_tokens"] == 16 and config["do_sample"] is False
+    assert config["num_beams"] == 1 and config["num_return_sequences"] == 1
     assert behavior.decode_call == (
         [7, 8],
         {"skip_special_tokens": True, "clean_up_tokenization_spaces": False},
@@ -529,13 +267,14 @@ def test_successful_generation_preserves_input_and_returns_only_the_continuation
 
 def test_parameter_evidence_and_absent_measurements(provider, behavior):
     response = provider.generate(request_for())
-    outcomes = {o.name: o for o in response.parameter_outcomes}
-    assert set(outcomes) == {"max_output_tokens", "do_sample"}
-    assert all(o.status is ParameterStatus.APPLIED for o in outcomes.values())
+    outcomes = {o.name: o for o in response.parameter_outcomes if not o.provider_specific}
+    assert outcomes["max_output_tokens"].status is ParameterStatus.APPLIED
     assert outcomes["max_output_tokens"].effective_value == 16
+    assert outcomes["do_sample"].status is ParameterStatus.APPLIED
     assert outcomes["do_sample"].effective_value is False
-    assert response.effective_parameters == InferenceParameters(max_output_tokens=16, do_sample=False)
-    assert response.effective_parameters.temperature is None
+    assert response.requested_parameters == BASIC  # Requested parameters are untouched.
+    assert response.effective_parameters.do_sample is False
+    assert response.effective_parameters.max_output_tokens == 16
     usage = response.usage
     assert usage.input_tokens is None and usage.output_tokens is None
     assert usage.total_tokens is None and usage.duration is None
@@ -561,7 +300,7 @@ def test_multiple_messages_are_unsupported(provider, behavior):
     messages = (ModelMessage(MessageRole.USER, "a"), ModelMessage(MessageRole.USER, "b"))
     response = provider.generate(request_for(messages=messages))
     assert_unsupported(response, InferenceFailureCategory.UNSUPPORTED_CAPABILITY, behavior)
-    assert response.failure.unsupported_capability == "multi_message_conversation"
+    assert response.failure.unsupported_capability == "message_sequence"
 
 
 @pytest.mark.parametrize(
@@ -584,13 +323,12 @@ def test_missing_mandatory_conditions_are_not_reported_as_unsupported_parameters
 @pytest.mark.parametrize(
     "parameters,name",
     [
-        (InferenceParameters(max_output_tokens=4, do_sample=True), "do_sample"),
         (InferenceParameters(max_output_tokens=4, do_sample=False, temperature=0.0), "temperature"),
         (InferenceParameters(max_output_tokens=4, do_sample=False, top_p=0.9), "top_p"),
         (InferenceParameters(max_output_tokens=4, do_sample=False, top_k=5), "top_k"),
-        (InferenceParameters(max_output_tokens=4, do_sample=False, seed=1), "seed"),
         (InferenceParameters(max_output_tokens=4, do_sample=False, stop_sequences=("x",)), "stop_sequences"),
-        (InferenceParameters(max_output_tokens=4, do_sample=False, repetition_penalty=1.1), "repetition_penalty"),
+        (InferenceParameters(max_output_tokens=4, do_sample=False, frequency_penalty=0.1), "frequency_penalty"),
+        (InferenceParameters(max_output_tokens=4, do_sample=False, presence_penalty=0.1), "presence_penalty"),
         (InferenceParameters(max_output_tokens=4, do_sample=False, provider_options={"custom": 1}), "custom"),
     ],
 )
@@ -607,10 +345,14 @@ def test_unsupported_parameters_are_rejected_with_matching_outcomes(
 
 def test_every_unsupported_parameter_gets_an_outcome(provider, behavior):
     parameters = InferenceParameters(
-        max_output_tokens=4, do_sample=True, temperature=0.5, provider_options={"x": "y"}
+        max_output_tokens=4,
+        do_sample=False,
+        temperature=0.5,
+        stop_sequences=("x",),
+        provider_options={"x": "y"},
     )
     response = provider.generate(request_for(parameters))
-    assert {o.name for o in response.parameter_outcomes} == {"do_sample", "temperature", "x"}
+    assert {o.name for o in response.parameter_outcomes} == {"temperature", "stop_sequences", "x"}
     assert {o.name: o.provider_specific for o in response.parameter_outcomes}["x"] is True
 
 
@@ -899,13 +641,17 @@ def test_environment_is_not_modified_and_state_is_not_repaired(provider, behavio
 # --- Review corrections: output format and inherited decoding mode (B1, B2) ---------------
 
 
+def generation_mode(inherited):
+    """Mode the backend would select for the inherited configuration alone."""
+    return FakeGenerationConfig(**inherited).get_generation_mode()
+
+
 def test_structured_generation_output_inheritance_cannot_lose_the_continuation(
     provider, behavior
 ):
     behavior.inherited["return_dict_in_generate"] = True  # Inherited from model config.
     response = provider.generate(request_for())
-    assert behavior.generate_kwargs["return_dict_in_generate"] is False  # Explicit tensor output.
-    assert behavior.effective_config["return_dict_in_generate"] is False
+    assert behavior.effective_config["return_dict_in_generate"] is False  # Explicit tensor output.
     assert response.outcome is InferenceOutcome.SUCCESS
     assert behavior.decode_call[0] == [7, 8]  # Continuation only; prompt [1, 2, 3] excluded.
     assert response.content == "generated text  \n"  # Text and whitespace preserved.
@@ -924,26 +670,25 @@ def test_the_double_reproduces_the_original_continuation_loss(behavior):
 @pytest.mark.parametrize(
     "inherited,mode_without_fix",
     [
-        ({"force_words_ids": [[42]], "num_beams": 4}, "constrained_beam_search"),
-        ({"constraints": [object()], "num_beams": 4}, "constrained_beam_search"),
-        ({"dola_layers": "high"}, "dola_generation"),
-        ({"prompt_lookup_num_tokens": 10}, "assisted_generation"),
-        ({"penalty_alpha": 0.6, "top_k": 4}, "contrastive_search"),
+        ({"force_words_ids": [[42]], "num_beams": 4}, Mode.CONSTRAINED_BEAM_SEARCH),
+        ({"constraints": [object()], "num_beams": 4}, Mode.CONSTRAINED_BEAM_SEARCH),
+        ({"dola_layers": "high"}, Mode.DOLA_GENERATION),
+        ({"prompt_lookup_num_tokens": 10}, Mode.ASSISTED_GENERATION),
+        ({"penalty_alpha": 0.6, "top_k": 4}, Mode.CONTRASTIVE_SEARCH),
     ],
 )
 def test_inherited_mode_selectors_cannot_replace_greedy_generation(
     provider, behavior, inherited, mode_without_fix
 ):
     behavior.inherited.update(inherited)
-    unfixed = {**behavior.inherited, "do_sample": False, "num_beams": 1}
-    assert generation_mode(unfixed) == mode_without_fix  # The inherited selector is real.
+    assert generation_mode({**inherited, "do_sample": False, "num_beams": 1}) == mode_without_fix
     response = provider.generate(request_for())
     assert response.outcome is InferenceOutcome.SUCCESS
-    assert behavior.mode == "greedy_search"
+    assert behavior.mode == Mode.GREEDY_SEARCH
     cfg = behavior.effective_config
     assert cfg["num_beams"] == 1 and cfg["do_sample"] is False
     assert cfg["num_return_sequences"] == 1
-    assert behavior.generate_kwargs["max_new_tokens"] == 16
+    assert cfg["max_new_tokens"] == 16
 
 
 def test_original_constrained_beam_counterexample_succeeds(provider, behavior):
@@ -961,8 +706,8 @@ def test_conflicting_inherited_beam_only_settings_are_neutralized(provider, beha
     )
     response = provider.generate(request_for())
     assert response.outcome is InferenceOutcome.SUCCESS
-    assert behavior.mode == "greedy_search"
-    assert behavior.beam_only_warnings == []  # Nothing left for validate() to flag.
+    assert behavior.mode == Mode.GREEDY_SEARCH
+    assert behavior.warnings == []  # Nothing left for validate() to flag.
     cfg = behavior.effective_config
     assert (cfg["early_stopping"], cfg["num_beam_groups"]) == (False, 1)
     assert (cfg["diversity_penalty"], cfg["length_penalty"]) == (0.0, 1.0)
@@ -971,21 +716,19 @@ def test_conflicting_inherited_beam_only_settings_are_neutralized(provider, beha
 def test_compatible_greedy_configuration_succeeds_and_native_settings_survive(
     provider, behavior
 ):
-    behavior.inherited.update({"repetition_penalty": 1.1})
-    snapshot = dict(behavior.inherited)
+    behavior.inherited.update({"eos_token_id": [1, 107], "cache_implementation": "hybrid"})
     request = request_for(InferenceParameters(max_output_tokens=7, do_sample=False))
     response = provider.generate(request)
-    assert response.outcome is InferenceOutcome.SUCCESS and behavior.mode == "greedy_search"
-    assert behavior.generate_kwargs["max_new_tokens"] == 7
-    assert behavior.effective_config["repetition_penalty"] == 1.1  # Native setting preserved.
-    assert "repetition_penalty" not in behavior.generate_kwargs
-    assert behavior.inherited == snapshot  # The model's configuration is not mutated.
+    assert response.outcome is InferenceOutcome.SUCCESS and behavior.mode == Mode.GREEDY_SEARCH
+    assert behavior.effective_config["max_new_tokens"] == 7
+    assert behavior.effective_config["eos_token_id"] == [1, 107]  # Native settings preserved.
+    assert behavior.effective_config["cache_implementation"] == "hybrid"
+    assert behavior.config_after_generate == behavior.config_at_load  # Model config not mutated.
 
 
-def test_greedy_arguments_never_forward_caller_options(provider, behavior):
+def test_generation_arguments_never_forward_caller_options(provider, behavior):
     provider.generate(request_for())
-    allowed = {"input_ids", "attention_mask", "max_new_tokens", *provider_module._GREEDY_GENERATION_ARGUMENTS}
-    assert set(behavior.generate_kwargs) == allowed
+    assert set(behavior.generate_kwargs) == {"input_ids", "attention_mask", "generation_config"}
 
 
 def test_unsupported_selector_requests_remain_rejected_without_loading(provider, behavior):
