@@ -45,8 +45,20 @@ def repository_dir(cache_root: Path, model_id: str) -> Path:
     return cache_root / f"models--{namespace}--{repository}"
 
 
-def make_snapshot(cache_root: Path, model_id: str, revision: str, *, blob_backed=False) -> Path:
-    """Create a minimal synthetic snapshot with a ``config.json`` artifact."""
+def make_snapshot(
+    cache_root: Path,
+    model_id: str,
+    revision: str,
+    *,
+    blob_backed=False,
+    config_text="{}",
+    tokenizer_config_text=None,
+) -> Path:
+    """Create a minimal synthetic snapshot with a ``config.json`` artifact.
+
+    ``config_text`` is the content of ``config.json``; ``tokenizer_config_text``, when
+    given, creates a ``tokenizer_config.json`` as well.
+    """
     repo = repository_dir(cache_root, model_id)
     snapshot = repo / "snapshots" / revision
     snapshot.mkdir(parents=True)
@@ -54,10 +66,12 @@ def make_snapshot(cache_root: Path, model_id: str, revision: str, *, blob_backed
     (repo / "refs").mkdir(exist_ok=True)
     if blob_backed:
         blob = repo / "blobs" / ("c" * 40)
-        blob.write_text("{}", encoding="utf-8")
+        blob.write_text(config_text, encoding="utf-8")
         (snapshot / "config.json").symlink_to(Path("..") / ".." / "blobs" / blob.name)
     else:
-        (snapshot / "config.json").write_text("{}", encoding="utf-8")
+        (snapshot / "config.json").write_text(config_text, encoding="utf-8")
+    if tokenizer_config_text is not None:
+        (snapshot / "tokenizer_config.json").write_text(tokenizer_config_text, encoding="utf-8")
     return snapshot
 
 

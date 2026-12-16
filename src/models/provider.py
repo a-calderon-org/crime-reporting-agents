@@ -12,10 +12,18 @@ Dependency isolation
     when a generation is actually executed. Importing this module, constructing
     the provider and looking up capabilities import and load nothing.
 
-Supported generation profile (restricted, CRA-39)
-    Exactly one ``USER`` message, explicit ``do_sample=False`` and an explicit
-    positive ``max_output_tokens``. Every other stated condition is rejected
-    before any model is loaded; nothing is ignored, defaulted or adjusted.
+Controlled inference conditions (CRA-40)
+    Requests are resolved to explicit conditions before any model is loaded
+    (``_conditions.py``): ordinary single-sequence greedy or sampling decoding,
+    explicit ``max_output_tokens``, mandatory ``temperature`` and ``seed`` for
+    sampling, explicit neutral provider defaults for omitted sampling parameters,
+    a message profile established per exact model and native template, and the
+    context limit ``input_tokens + max_output_tokens <= limit``. Every stated
+    condition is honoured or rejected; nothing is ignored, defaulted, adjusted,
+    truncated or converted. A request-local deep copy of the model's own
+    ``GenerationConfig`` is resolved and verified; the model's configuration is never
+    mutated. Seeds are applied to the CPU generator and the configured CUDA device
+    and both states are restored afterwards.
 
 Offline prerequisite
     ``HF_HUB_OFFLINE=1`` and ``TRANSFORMERS_OFFLINE=1`` must already be set in
@@ -39,15 +47,20 @@ exception text, path, prompt or generated content is ever included)
     condition                                 representation
     ========================================  ===================================
     other provider, role/message profile,
-    missing mandatory condition, no native
-    chat template                             UNSUPPORTED_CAPABILITY (UNSUPPORTED)
-    unsupported stated parameter or option    UNSUPPORTED_PARAMETER (UNSUPPORTED)
+    missing mandatory condition, unknown
+    context limit, no native chat template,
+    template discarding messages              UNSUPPORTED_CAPABILITY (UNSUPPORTED)
+    unsupported stated parameter, option or
+    combination, invalid seed                 UNSUPPORTED_PARAMETER (UNSUPPORTED)
+    input plus output budget over the limit   CONTEXT_LIMIT_EXCEEDED (FAILED)
     undeclared/disabled/invalid model,
     missing snapshot or artifacts             MODEL_UNAVAILABLE (FAILED)
     invalid/unsafe/unreadable cache           PROVIDER_ERROR (FAILED)
     offline prerequisite or runtime missing   PROVIDER_ERROR (FAILED)
     load, placement, template, generation,
-    decoding failure                          PROVIDER_ERROR (FAILED)
+    decoding failure, effective precision,
+    attention or device mismatch, seed not
+    established or state not restored         PROVIDER_ERROR (FAILED)
     out of memory (``OutOfMemoryError``,
     ``MemoryError``)                          RESOURCE_EXHAUSTED (FAILED)
     ========================================  ===================================
@@ -61,6 +74,7 @@ Resource ownership
     Dropping references does not prove that GPU memory was reclaimed (CRA-41).
 """
 
+import copy
 import os
 import re
 import sys
@@ -77,8 +91,6 @@ from ..contracts.models import (
     InferenceFailure,
     InferenceFailureCategory,
     InferenceOutcome,
-    InferenceParameters,
-    MessageRole,
     Modality,
     ModalitySupport,
     ModelCapabilities,
@@ -86,12 +98,33 @@ from ..contracts.models import (
     ModelRequest,
     ModelResponse,
     ParameterOutcome,
-    ParameterStatus,
     ParameterSupport,
-    RoleSupport,
     SupportStatus,
 )
 from ..contracts.models import COMMON_PARAMETER_NAMES
+from ._conditions import (
+    SUPPORTED_PARAMETERS,
+    DecodingPlan,
+    ExecutionFacts,
+    build_evidence,
+    check_context,
+    context_unknown_failure,
+    effective_context_limit,
+    expected_mode,
+    generation_overrides,
+    read_architectural_limit,
+    read_inherited,
+    read_tokenizer_file_limit,
+    resolve_decoding,
+    role_declarations,
+    role_profile,
+    special_token_value,
+    rendering_preserves_messages,
+    sentinel_conversation,
+    unsupported_capability,
+    validate_messages,
+)
+from ._conditions import Failure as _Failure
 from .configuration import OPERATIONAL_PROVIDER_ID, ModelCatalogError, UnsupportedProviderError
 from .resolution import (
     CacheAccessError,
@@ -105,40 +138,6 @@ from .resolution import (
 
 _DEVICE = re.compile(r"cuda:\d+")
 _OFFLINE_VARIABLES = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
-_SUPPORTED_PARAMETERS = ("max_output_tokens", "do_sample")
-
-# Request-local generate() arguments that establish ordinary single-sequence greedy
-# decoding regardless of the model's inherited generation configuration. Transformers
-# 4.46.3 applies generate() keyword arguments to a deep copy of that configuration
-# (generation/utils.py, _prepare_generation_config), so the model's own configuration
-# is never mutated. Selectors, per GenerationConfig.get_generation_mode:
-#   num_beams / do_sample          greedy requires num_beams == 1 and do_sample False
-#   constraints, force_words_ids   any non-None value selects constrained beam search
-#   penalty_alpha                  with top_k > 1 selects contrastive search
-#   prompt_lookup_num_tokens       selects assisted generation
-#   dola_layers                    selects DoLa decoding
-# Beam-only settings (early_stopping, num_beam_groups, diversity_penalty,
-# length_penalty) are reset to their neutral values because validate() flags them
-# when num_beams == 1. return_dict_in_generate=False makes generate() return the
-# sequence tensor that continuation extraction slices.
-_GREEDY_GENERATION_ARGUMENTS: dict[str, Any] = {
-    "do_sample": False,
-    "num_beams": 1,
-    "num_return_sequences": 1,
-    "return_dict_in_generate": False,
-    "temperature": None,
-    "top_p": None,
-    "top_k": None,
-    "penalty_alpha": None,
-    "constraints": None,
-    "force_words_ids": None,
-    "prompt_lookup_num_tokens": None,
-    "dola_layers": None,
-    "early_stopping": False,
-    "num_beam_groups": 1,
-    "diversity_penalty": 0.0,
-    "length_penalty": 1.0,
-}
 
 
 class Precision(StrEnum):
@@ -147,23 +146,35 @@ class Precision(StrEnum):
     BF16 = "bf16"
 
 
+class AttentionImplementation(StrEnum):
+    """Attention implementation passed explicitly at model load. Only eager (CRA-40).
+
+    There is no automatic selection, and no SDPA or FlashAttention fallback.
+    """
+
+    EAGER = "eager"
+
+
 @dataclass(frozen=True)
 class LocalExecutionConfig:
     """Explicit, immutable local execution conditions.
 
-    Nothing is defaulted or detected: the caller states every field. The values
-    are candidate conditions, not verified runtime capabilities.
+    Nothing is defaulted, detected or selected automatically: the caller states every
+    field, including the attention implementation. The values are candidate
+    conditions, not verified runtime capabilities.
 
     Attributes:
         cache_root: Existing local Hugging Face cache root.
         device: Explicit CUDA device such as ``"cuda:0"``. No CPU or automatic
             selection exists.
-        precision: Explicit numerical precision.
+        precision: Explicit numerical precision of the model weights.
+        attention_implementation: Explicit attention implementation (initially eager).
     """
 
     cache_root: Path
     device: str
     precision: Precision
+    attention_implementation: AttentionImplementation
 
     def __post_init__(self) -> None:
         if not isinstance(self.cache_root, Path):
@@ -174,6 +185,10 @@ class LocalExecutionConfig:
             raise ValueError("device must be an explicit CUDA device such as 'cuda:0'")
         if not isinstance(self.precision, Precision):
             raise ValueError("precision must be a supported Precision (only BF16)")
+        if not isinstance(self.attention_implementation, AttentionImplementation):
+            raise ValueError(
+                "attention_implementation must be a supported AttentionImplementation (only eager)"
+            )
 
 
 @dataclass(frozen=True)
@@ -245,17 +260,6 @@ def _load_runtime() -> _Runtime:
     return _Runtime(torch, AutoTokenizer, AutoModelForCausalLM)
 
 
-class _Failure(Exception):
-    """Internal control flow carrying a structured failure. Never public."""
-
-    def __init__(
-        self, failure: InferenceFailure, outcomes: tuple[ParameterOutcome, ...] = ()
-    ) -> None:
-        super().__init__(failure.description)
-        self.failure = failure
-        self.outcomes = outcomes
-
-
 def _is_resource_exhaustion(error: BaseException) -> bool:
     return isinstance(error, MemoryError) or type(error).__name__ == "OutOfMemoryError"
 
@@ -266,6 +270,7 @@ def _guarded(
     description: str,
     *,
     missing_is_unavailable: bool = False,
+    template_rejection: bool = False,
 ) -> Any:
     """Run one backend stage; map any ordinary exception to a sanitized failure.
 
@@ -278,6 +283,17 @@ def _guarded(
     except Exception as error:
         exhausted = _is_resource_exhaustion(error)
         unavailable = missing_is_unavailable and isinstance(error, OSError)
+        # A template raising ``raise_exception`` yields a Jinja ``TemplateError``.
+        rejected = template_rejection and any(
+            cls.__name__ == "TemplateError" for cls in type(error).__mro__
+        )
+    if rejected:
+        raise _Failure(
+            _unsupported_capability(
+                "native_template_message_profile",
+                "The native chat template rejected the supplied message sequence.",
+            )
+        ) from None
     if exhausted:
         failure = InferenceFailure(
             InferenceFailureCategory.RESOURCE_EXHAUSTED,
@@ -326,12 +342,7 @@ def _resolution_failure(error: Exception) -> InferenceFailure:
     return InferenceFailure(category, description, provider_error_code=code)
 
 
-def _unsupported_capability(capability: str, description: str) -> InferenceFailure:
-    return InferenceFailure(
-        InferenceFailureCategory.UNSUPPORTED_CAPABILITY,
-        description,
-        unsupported_capability=capability,
-    )
+_unsupported_capability = unsupported_capability
 
 
 class LocalModelProvider:
@@ -342,15 +353,22 @@ class LocalModelProvider:
         provider = LocalModelProvider(
             catalog=catalog,
             execution_config=LocalExecutionConfig(
-                cache_root=Path("/path/to/hf/cache"), device="cuda:0", precision=Precision.BF16
+                cache_root=Path("/path/to/hf/cache"),
+                device="cuda:0",
+                precision=Precision.BF16,
+                attention_implementation=AttentionImplementation.EAGER,
             ),
+        )
+        greedy = InferenceParameters(max_output_tokens=64, do_sample=False)
+        sampling = InferenceParameters(
+            max_output_tokens=64, do_sample=True, temperature=0.7, top_p=0.9, seed=1234
         )
         response = provider.generate(
             ModelRequest(
                 "req-1",
                 ModelReference("huggingface", "org/model", "<40-char revision>"),
                 (ModelMessage(MessageRole.USER, "Hello"),),
-                InferenceParameters(max_output_tokens=64, do_sample=False),
+                greedy,
             )
         )
     """
@@ -369,31 +387,35 @@ class LocalModelProvider:
     # --- Capabilities ----------------------------------------------------------------------
 
     def get_capabilities(self, model: ModelReference) -> ModelCapabilities:
-        """Declare what this provider's restricted path supports for an authorized model.
+        """Declare what this provider supports for an authorized model.
 
         Requires catalog authorization and a resolvable local snapshot; loads no
-        weights and imports no runtime. Context and output limits, token-usage
-        reporting and model-specific role support remain undeclared (unknown).
+        weights and imports no runtime. Role support is declared only where evidence
+        exists for the model's exact native template; everything else stays unknown.
+        The context limit is the conservative value derived from the snapshot's
+        ``config.json`` and ``tokenizer_config.json`` (unknown when it cannot be
+        established). Output limit and token-usage reporting remain unknown.
         """
         if not isinstance(model, ModelReference):
             raise TypeError(f"model must be a ModelReference, got {type(model).__name__}")
-        failure = self._authorize(model)[1]
+        path, failure = self._authorize(model)
         if failure is not None:
             raise CapabilityLookupError(failure) from None
+        assert path is not None
 
         supported, unsupported = SupportStatus.SUPPORTED, SupportStatus.UNSUPPORTED
+        limit = effective_context_limit(
+            read_architectural_limit(path), read_tokenizer_file_limit(path)
+        )
         return ModelCapabilities(
             input_modalities=(ModalitySupport(Modality.TEXT, supported),),
             output_modalities=(ModalitySupport(Modality.TEXT, supported),),
-            message_roles=(
-                RoleSupport(MessageRole.USER, supported),
-                RoleSupport(MessageRole.SYSTEM, unsupported),
-                RoleSupport(MessageRole.ASSISTANT, unsupported),
-            ),
+            message_roles=role_declarations(role_profile(model)),
             parameters=tuple(
-                ParameterSupport(name, supported if name in _SUPPORTED_PARAMETERS else unsupported)
+                ParameterSupport(name, supported if name in SUPPORTED_PARAMETERS else unsupported)
                 for name in COMMON_PARAMETER_NAMES
             ),
+            max_context_tokens=None if limit is None else limit.tokens,
         )
 
     def _authorize(self, model: ModelReference) -> tuple[Path | None, InferenceFailure | None]:
@@ -408,7 +430,7 @@ class LocalModelProvider:
     # --- Generation ------------------------------------------------------------------------
 
     def generate(self, request: ModelRequest) -> ModelResponse:
-        """Run one restricted greedy generation; failures are returned, not raised."""
+        """Run one controlled generation; failures are returned, not raised."""
         if not isinstance(request, ModelRequest):
             raise TypeError(f"request must be a ModelRequest, got {type(request).__name__}")
         try:
@@ -418,11 +440,14 @@ class LocalModelProvider:
         return self._failure_response(request, failure, outcomes)
 
     def _generate(self, request: ModelRequest) -> ModelResponse:
-        self._check_profile(request)  # Raises before any model is touched.
+        plan = self._check_profile(request)  # Raises before any model is touched.
         path, failure = self._authorize(request.model)
         if failure is not None:
             raise _Failure(failure)
         assert path is not None
+        architectural_limit = read_architectural_limit(path)
+        if architectural_limit is None:
+            raise context_unknown_failure()  # No limit is assumed; not an overflow.
         _require_offline()
         runtime = _guarded(
             _load_runtime,
@@ -430,74 +455,33 @@ class LocalModelProvider:
             "The inference runtime is unavailable or incompatible.",
         )
         _verify_effective_offline()  # Before any tokenizer or model artifact is loaded.
-        return self._run(request, runtime, str(path))
+        return self._run(request, plan, runtime, path, architectural_limit)
 
-    def _check_profile(self, request: ModelRequest) -> None:
+    def _check_profile(self, request: ModelRequest) -> DecodingPlan:
         if request.model.provider_id != OPERATIONAL_PROVIDER_ID:
             raise _Failure(
                 _unsupported_capability(
                     "provider", "The provider is not supported by the local model provider."
                 )
             )
-        messages = request.messages
-        if len(messages) != 1:
-            raise _Failure(
-                _unsupported_capability(
-                    "multi_message_conversation",
-                    "Only a request with exactly one message is supported.",
-                )
-            )
-        if messages[0].role is not MessageRole.USER:
-            raise _Failure(
-                _unsupported_capability(
-                    "message_role", "Only a USER message is supported by the basic profile."
-                )
-            )
+        validate_messages(request.messages, role_profile(request.model))
+        return resolve_decoding(request.parameters)
 
-        parameters = request.parameters
-        rejected = tuple(
-            (name, provider_specific)
-            for name, provider_specific in parameters.stated()
-            if provider_specific or name not in _SUPPORTED_PARAMETERS
-        )
-        if parameters.do_sample is True:
-            rejected = (("do_sample", False), *rejected)
-        if rejected:
-            outcomes = tuple(
-                ParameterOutcome(
-                    name,
-                    ParameterStatus.UNSUPPORTED,
-                    requested_value=parameters.value_of(name, provider_specific=provider_specific),
-                    detail="Not supported by the basic local generation profile.",
-                    provider_specific=provider_specific,
-                )
-                for name, provider_specific in rejected
-            )
-            raise _Failure(
-                InferenceFailure(
-                    InferenceFailureCategory.UNSUPPORTED_PARAMETER,
-                    "A requested parameter is not supported by the basic local generation profile.",
-                    unsupported_parameter=rejected[0][0],
-                ),
-                outcomes,
-            )
-
-        if parameters.do_sample is None or parameters.max_output_tokens is None:
-            raise _Failure(
-                _unsupported_capability(
-                    "implicit_generation_conditions",
-                    "The basic profile requires explicit do_sample=False and max_output_tokens; "
-                    "no defaults are applied.",
-                )
-            )
-
-    def _run(self, request: ModelRequest, runtime: _Runtime, snapshot: str) -> ModelResponse:
+    def _run(
+        self,
+        request: ModelRequest,
+        plan: DecodingPlan,
+        runtime: _Runtime,
+        snapshot: Path,
+        architectural_limit: int,
+    ) -> ModelResponse:
         """Load, generate and decode. All runtime objects stay local to this frame."""
-        tokenizer = model = encoded = inputs = output = generated = None
+        tokenizer = model = encoded = inputs = output = resolved = generated = None
+        location = str(snapshot)
         try:
             tokenizer = _guarded(
                 lambda: runtime.tokenizer_class.from_pretrained(
-                    snapshot, local_files_only=True, trust_remote_code=False
+                    location, local_files_only=True, trust_remote_code=False
                 ),
                 "tokenizer_load_failed",
                 "The local tokenizer could not be loaded.",
@@ -510,12 +494,69 @@ class LocalModelProvider:
                         "The model tokenizer provides no native chat template.",
                     )
                 )
+
+            # Template and context validation precede any weight loading.
+            conversation = [
+                {"role": message.role.value, "content": message.content}
+                for message in request.messages
+            ]
+
+            def render(chat: Any) -> Any:
+                return _guarded(
+                    lambda: tokenizer.apply_chat_template(
+                        chat, add_generation_prompt=True, tokenize=False
+                    ),
+                    "template_preparation_failed",
+                    "The conversation could not be prepared with the native chat template.",
+                    template_rejection=True,
+                )
+
+            # The rendering that is validated is the one that is tokenized, exactly once.
+            rendered = render(conversation)
+            probe, prefix = sentinel_conversation(request.messages)
+            skeleton = render(probe)
+            if (
+                type(rendered) is not str
+                or type(skeleton) is not str
+                or not rendering_preserves_messages(request.messages, skeleton, prefix, rendered)
+            ):
+                raise _Failure(
+                    _unsupported_capability(
+                        "native_template_message_preservation",
+                        "The native chat template does not carry every supplied message "
+                        "exactly, in order, without altering its content.",
+                    )
+                )
+            encoded = _guarded(
+                lambda: tokenizer(
+                    rendered,
+                    padding=False,
+                    truncation=False,
+                    max_length=None,
+                    add_special_tokens=False,
+                    return_tensors="pt",
+                ),
+                "tokenization_failed",
+                "The rendered conversation could not be tokenized.",
+            )
+            input_tokens = _guarded(
+                lambda: _token_count(encoded),
+                "template_preparation_failed",
+                "The tokenized input could not be measured.",
+            )
+            limit = effective_context_limit(
+                architectural_limit, getattr(tokenizer, "model_max_length", None)
+            )
+            assert limit is not None  # The architectural limit was established.
+            check_context(input_tokens, plan.max_new_tokens, limit)
+
             model = _guarded(
                 lambda: runtime.model_class.from_pretrained(
-                    snapshot,
+                    location,
                     local_files_only=True,
                     trust_remote_code=False,
                     torch_dtype=getattr(runtime.torch, "bfloat16"),
+                    attn_implementation=self._config.attention_implementation.value,
                 ),
                 "model_load_failed",
                 "The local model could not be loaded.",
@@ -527,34 +568,30 @@ class LocalModelProvider:
                 "The model could not be placed on the configured device.",
             )
             _guarded(model.eval, "model_eval_failed", "The model could not enter evaluation mode.")
+            precision, attention, device = self._effective_state(model, runtime)
 
-            conversation = [{"role": "user", "content": request.messages[0].content}]
-            encoded = _guarded(
-                lambda: tokenizer.apply_chat_template(
-                    conversation,
-                    add_generation_prompt=True,
-                    tokenize=True,
-                    return_dict=True,
-                    return_tensors="pt",
-                ),
-                "template_preparation_failed",
-                "The conversation could not be prepared with the native chat template.",
-            )
             inputs = _guarded(
                 lambda: {key: value.to(self._config.device) for key, value in encoded.items()},
                 "device_placement_failed",
                 "The model inputs could not be placed on the configured device.",
             )
+            resolved = _guarded(
+                lambda: _resolve_generation_config(model, plan),
+                "generation_config_resolution_failed",
+                "The request-local generation configuration could not be resolved as required.",
+            )
 
             def run_generation() -> Any:
                 with runtime.torch.inference_mode():
-                    return model.generate(
-                        **inputs,
-                        max_new_tokens=request.parameters.max_output_tokens,
-                        **_GREEDY_GENERATION_ARGUMENTS,
-                    )
+                    return model.generate(**inputs, generation_config=resolved)
 
-            output = _guarded(run_generation, "generation_failed", "Text generation failed.")
+            def generate() -> Any:
+                return _guarded(run_generation, "generation_failed", "Text generation failed.")
+
+            if plan.seed is None:
+                output = generate()
+            else:
+                output = self._seeded(runtime, plan.seed, generate)
 
             def decode() -> str:
                 prompt_length = inputs["input_ids"].shape[-1]
@@ -567,13 +604,114 @@ class LocalModelProvider:
                 return text
 
             generated = _guarded(decode, "decoding_failed", "Generated tokens could not be decoded.")
-            return self._success_response(request, generated)
+            facts = ExecutionFacts(
+                strategy=expected_mode(plan),
+                weight_precision=precision,
+                attention_implementation=attention,
+                device=device,
+                eos_token_id=special_token_value(getattr(resolved, "eos_token_id", None)),
+                pad_token_id=special_token_value(getattr(resolved, "pad_token_id", None)),
+                inherited=read_inherited(resolved),
+                seed_established=plan.seed is not None,
+                context_limit=limit,
+                num_beams=resolved.num_beams,
+                num_return_sequences=resolved.num_return_sequences,
+                return_dict_in_generate=resolved.return_dict_in_generate,
+            )
+            return self._success_response(request, plan, facts, generated)
         finally:
+            # Release every reference held by this request, on success and on failure.
             tokenizer = model = encoded = inputs = output = None  # noqa: F841
+            resolved = generated = None  # noqa: F841
+
+    def _effective_state(
+        self, model: Any, runtime: _Runtime
+    ) -> tuple[str | None, str | None, str | None]:
+        """Read back precision, attention implementation and device of the loaded model.
+
+        A value the model does not report is returned as ``None`` (unconfirmed). A value
+        that conflicts with the explicit configuration is a failure: nothing is
+        accepted silently, substituted or repaired.
+        """
+
+        def read(call: Callable[[], Any]) -> Any:
+            try:
+                return call()
+            except Exception:
+                return None
+
+        config = self._config
+        dtype = read(lambda: model.dtype)
+        attention = read(lambda: model.config._attn_implementation)
+        device = read(lambda: str(model.device))
+        checks = (
+            ("precision", dtype, getattr(runtime.torch, "bfloat16")),
+            ("attention", attention, config.attention_implementation.value),
+            ("device", device, config.device),
+        )
+        for label, actual, expected in checks:
+            if actual is not None and actual != expected:
+                raise _Failure(
+                    InferenceFailure(
+                        InferenceFailureCategory.PROVIDER_ERROR,
+                        f"The effective {label} of the loaded model differs from the explicit "
+                        "configuration; no substitution is made.",
+                        provider_error_code=f"effective_{label}_mismatch",
+                    )
+                )
+        return (
+            config.precision.value if dtype is not None else None,
+            attention if type(attention) is str else None,
+            device if type(device) is str else None,
+        )
+
+    def _seeded(self, runtime: _Runtime, seed: int, call: Callable[[], Any]) -> Any:
+        """Run ``call`` with ``seed`` established and the touched RNG state restored.
+
+        ``torch.manual_seed`` would seed every CUDA device, so the seed is set only on
+        the CPU generator and the configured device, which are exactly the two states
+        that are captured and restored (on success, failure and interruption).
+        """
+        torch, device = runtime.torch, self._config.device
+        states = _guarded(
+            lambda: (torch.get_rng_state(), torch.cuda.get_rng_state(device)),
+            "rng_state_unavailable",
+            "The random-number-generator state could not be captured.",
+        )
+
+        def apply() -> None:
+            torch.default_generator.manual_seed(seed)
+            with torch.cuda.device(device):
+                torch.cuda.manual_seed(seed)
+                cuda_seed = torch.cuda.initial_seed()
+            if torch.initial_seed() != seed or cuda_seed != seed:
+                raise RuntimeError("seed was not established")
+
+        result, pending = None, None
+        try:
+            _guarded(apply, "seed_not_established", "The requested seed could not be established.")
+            result = call()
+        except _Failure as signal:
+            pending = signal
+        finally:
+            restored = _restore_rng(torch, device, states)
+        if not restored:
+            raise _Failure(
+                InferenceFailure(
+                    InferenceFailureCategory.PROVIDER_ERROR,
+                    "The random-number-generator state could not be restored after generation.",
+                    provider_error_code="rng_state_not_restored",
+                )
+            )
+        if pending is not None:
+            raise pending
+        return result
 
     @staticmethod
-    def _success_response(request: ModelRequest, content: str) -> ModelResponse:
-        limit = request.parameters.max_output_tokens
+    def _success_response(
+        request: ModelRequest, plan: DecodingPlan, facts: ExecutionFacts, content: str
+    ) -> ModelResponse:
+        effective_parameters, outcomes = build_evidence(plan, facts)
         return ModelResponse(
             request_id=request.request_id,
             requested_model=request.model,
@@ -581,24 +719,9 @@ class LocalModelProvider:
             requested_parameters=request.parameters,
             effective_model=request.model,  # Loaded from this snapshot; not hash-verified.
             content=content,
-            finish_reason=FinishReason.UNKNOWN,
-            effective_parameters=InferenceParameters(max_output_tokens=limit, do_sample=False),
-            parameter_outcomes=(
-                ParameterOutcome(
-                    "max_output_tokens",
-                    ParameterStatus.APPLIED,
-                    requested_value=limit,
-                    effective_value=limit,
-                    detail="Passed to the backend as max_new_tokens.",
-                ),
-                ParameterOutcome(
-                    "do_sample",
-                    ParameterStatus.APPLIED,
-                    requested_value=False,
-                    effective_value=False,
-                    detail="Single-sequence greedy generation was requested from the backend.",
-                ),
-            ),
+            finish_reason=FinishReason.UNKNOWN,  # The actual stop reason is not established.
+            effective_parameters=effective_parameters,
+            parameter_outcomes=outcomes,
         )
 
     @staticmethod
@@ -621,4 +744,51 @@ class LocalModelProvider:
         )
 
 
-__all__ = ["LocalExecutionConfig", "LocalModelProvider", "Precision"]
+def _token_count(encoded: Any) -> int:
+    count = encoded["input_ids"].shape[-1]
+    if type(count) is not int or count <= 0:
+        raise TypeError("input token count is unavailable")
+    return count
+
+
+def _same(left: Any, right: Any) -> bool:
+    return left is right or (type(left) is type(right) and left == right)
+
+
+def _resolve_generation_config(model: Any, plan: DecodingPlan) -> Any:
+    """Resolve a request-local ``GenerationConfig`` and verify it.
+
+    A deep copy of the model's own configuration is updated with the explicit
+    overrides, so the original is never mutated and native settings (special tokens,
+    cache) are preserved. In Transformers 4.46.3 an explicit ``generation_config``
+    also bypasses the legacy path that can reassign ``model.generation_config``.
+    The result is verified: every override must read back, and the resulting strategy
+    must be the requested one, otherwise generation is not run.
+    """
+    resolved = copy.deepcopy(model.generation_config)
+    overrides = generation_overrides(plan)
+    if resolved.update(**overrides):  # Non-empty: an override is unknown to this backend.
+        raise RuntimeError("unknown generation override")
+    for name, value in overrides.items():
+        if not _same(getattr(resolved, name), value):
+            raise RuntimeError("generation override not applied")
+    mode = resolved.get_generation_mode()
+    if getattr(mode, "value", mode) != expected_mode(plan):
+        raise RuntimeError("unexpected generation mode")
+    return resolved
+
+
+def _restore_rng(torch: Any, device: str, states: tuple[Any, Any]) -> bool:
+    restored = True
+    for restore in (
+        lambda: torch.set_rng_state(states[0]),
+        lambda: torch.cuda.set_rng_state(states[1], device),
+    ):
+        try:
+            restore()
+        except Exception:
+            restored = False
+    return restored
+
+
+__all__ = ["AttentionImplementation", "LocalExecutionConfig", "LocalModelProvider", "Precision"]
