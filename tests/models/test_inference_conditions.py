@@ -6,6 +6,7 @@ in docs/architecture/local-inference.md for CRA-42.
 """
 
 import types
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ from runtime_doubles import (
     SENTINEL,
     UNAVAILABLE,
     FakeGenerationConfig,
+    FakeIds,
     Mode,
     assert_unsupported,
     assistant,
@@ -281,10 +283,10 @@ def test_overrides_use_only_attributes_of_the_transformers_generation_config():
 
 def test_user_message_content_reaches_the_native_template_unchanged(provider, behavior):
     provider.generate(request_for())
-    conversation, kwargs = behavior.template_call
+    conversation, kwargs = behavior.template_calls[0]
     assert conversation == [{"role": "user", "content": PROMPT}]
-    assert kwargs["add_generation_prompt"] is True and kwargs["tokenize"] is True
-    assert behavior.template_calls[0][1] == {"add_generation_prompt": True, "tokenize": False}
+    assert kwargs == {"add_generation_prompt": True, "tokenize": False}
+    assert all(call[1]["tokenize"] is False for call in behavior.template_calls)
 
 
 @pytest.mark.parametrize(
@@ -310,7 +312,7 @@ def test_established_system_and_assistant_sequences_are_carried_unchanged(
     messages = (system("  rules  "), user("q1"), assistant("a1  \n"), user("q2"))
     response = provider.generate(request_for(messages=messages))
     assert response.outcome is InferenceOutcome.SUCCESS
-    conversation, _ = behavior.template_call
+    conversation, _ = behavior.template_calls[0]
     assert conversation == [  # Roles, order and exact content; nothing converted or merged.
         {"role": "system", "content": "  rules  "},
         {"role": "user", "content": "q1"},
@@ -385,7 +387,7 @@ def test_candidate_capabilities_are_declared_only_where_evidenced(tmp_path):
     for entry in catalog.entries:
         make_snapshot(cache, entry.model.model_id, entry.model.revision,
                       config_text='{"max_position_embeddings": 8192}')
-    provider = LocalModelProvider(catalog, LocalExecutionConfig(cache, "cuda:0", Precision.BF16))
+    provider = LocalModelProvider(catalog, LocalExecutionConfig(cache, "cuda:0", Precision.BF16, AttentionImplementation.EAGER))
     expected = {
         "google/gemma-2-2b-it": (SupportStatus.UNKNOWN, SupportStatus.UNKNOWN),
         "meta-llama/Llama-3.2-3B-Instruct": (SupportStatus.UNKNOWN, SupportStatus.UNKNOWN),
@@ -441,9 +443,15 @@ def test_template_that_reorders_messages_is_rejected(provider, behavior, full_ro
     assert response.failure.unsupported_capability == "native_template_message_preservation"
 
 
-def test_templates_that_strip_surrounding_whitespace_are_accepted(provider, behavior):
+def test_templates_that_strip_surrounding_whitespace_are_rejected_not_accepted(
+    provider, behavior
+):
+    # A native template that trims content alters the supplied message: unsupported.
     behavior.render = lambda conversation: " ".join(m["content"].strip() for m in conversation)
-    assert provider.generate(request_for()).outcome is InferenceOutcome.SUCCESS
+    response = provider.generate(request_for())
+    assert_unsupported(response, Category.UNSUPPORTED_CAPABILITY)
+    assert response.failure.unsupported_capability == "native_template_message_preservation"
+    assert "model" not in behavior.events and "tokenize" not in behavior.events
 
 
 def test_there_is_no_fallback_template_or_role_conversion(provider, behavior):
@@ -515,7 +523,7 @@ def test_unknown_context_limit_is_rejected_without_claiming_overflow(
     root = tmp_path / "c"
     root.mkdir()
     make_snapshot(root, MODEL_ID, REV_A, config_text=config_text)
-    provider = LocalModelProvider(CATALOG, LocalExecutionConfig(root, "cuda:0", Precision.BF16))
+    provider = LocalModelProvider(CATALOG, LocalExecutionConfig(root, "cuda:0", Precision.BF16, AttentionImplementation.EAGER))
     response = provider.generate(request_for())
     assert_unsupported(response, Category.UNSUPPORTED_CAPABILITY, behavior)
     assert response.failure.unsupported_capability == "context_limit"
@@ -555,7 +563,7 @@ def test_generation_config_max_length_and_sliding_window_are_not_the_context_lim
     root.mkdir()
     make_snapshot(root, MODEL_ID, REV_A,
                   config_text='{"max_position_embeddings": 8192, "sliding_window": 4096}')
-    provider = LocalModelProvider(CATALOG, LocalExecutionConfig(root, "cuda:0", Precision.BF16))
+    provider = LocalModelProvider(CATALOG, LocalExecutionConfig(root, "cuda:0", Precision.BF16, AttentionImplementation.EAGER))
     behavior.inherited["max_length"] = 5  # Native GenerationConfig.max_length.
     with_prompt_tokens(behavior, 6000)
     response = provider.generate(request_for())
@@ -570,7 +578,7 @@ def test_capabilities_declare_the_conservative_limit_from_snapshot_metadata(tmp_
         root, MODEL_ID, REV_A, config_text='{"max_position_embeddings": 8192}',
         tokenizer_config_text=f'{{"model_max_length": {SENTINEL}}}',
     )
-    provider = LocalModelProvider(CATALOG, LocalExecutionConfig(root, "cuda:0", Precision.BF16))
+    provider = LocalModelProvider(CATALOG, LocalExecutionConfig(root, "cuda:0", Precision.BF16, AttentionImplementation.EAGER))
     assert provider.get_capabilities(MODEL).max_context_tokens == 8192
     (root / "models--org--model-a" / "snapshots" / REV_A / "tokenizer_config.json").write_text(
         '{"model_max_length": 2048}'
@@ -592,7 +600,7 @@ def test_sampling_applies_the_seed_to_the_cpu_and_the_configured_device_only(pro
 
 
 def test_the_seeded_device_is_the_configured_one(cache, behavior):
-    provider = LocalModelProvider(CATALOG, LocalExecutionConfig(cache, "cuda:1", Precision.BF16))
+    provider = LocalModelProvider(CATALOG, LocalExecutionConfig(cache, "cuda:1", Precision.BF16, AttentionImplementation.EAGER))
     provider.generate(request_for(sampling(seed=5)))
     _, cuda, _, _ = behavior.rng_at_generate
     assert cuda[1] == 5 and cuda[0] == 200
@@ -694,7 +702,6 @@ def test_greedy_evidence_distinguishes_applied_inapplicable_and_defaulted(provid
         "device": "cuda:0",
         "eos_token_id": (1, 107),
         "pad_token_id": 0,
-        "inherited_generation_settings": (),
         "context_limit_tokens": CONTEXT,
     }
 
@@ -731,21 +738,6 @@ def test_unavailable_effective_conditions_stay_unconfirmed(provider, behavior):
     assert "decoding_strategy" in options(response)
 
 
-def test_inherited_settings_that_remain_in_effect_are_disclosed_by_name(provider, behavior):
-    behavior.inherited.update({"no_repeat_ngram_size": 3, "bad_words_ids": [[5]],
-                               "renormalize_logits": True, "guidance_scale": 1})
-    response = provider.generate(request_for())
-    assert options(response)["inherited_generation_settings"] == (
-        "no_repeat_ngram_size", "bad_words_ids", "renormalize_logits")
-    assert behavior.effective_config["no_repeat_ngram_size"] == 3  # Preserved, not overridden.
-
-
-def test_disclosure_is_unconfirmed_when_a_setting_cannot_be_read():
-    config = types.SimpleNamespace()
-    assert conditions.disclose_inherited(config) is None
-    assert conditions.disclose_inherited(FakeGenerationConfig()) == ()
-
-
 def test_the_inherited_configuration_is_not_a_request_interface(provider, behavior):
     behavior.inherited.update({"no_repeat_ngram_size": 3})
     response = provider.generate(request_for())
@@ -780,13 +772,17 @@ def test_unsupported_and_failed_responses_carry_no_effective_conditions(provider
 # --- D09: explicit precision and attention implementation --------------------------------
 
 
-def test_execution_configuration_declares_eager_attention_explicitly(tmp_path):
-    config = LocalExecutionConfig(tmp_path, "cuda:0", Precision.BF16)
-    assert config.attention_implementation is AttentionImplementation.EAGER
-    assert config == LocalExecutionConfig(
+def test_execution_configuration_requires_explicit_eager_attention(tmp_path):
+    config = LocalExecutionConfig(
         tmp_path, "cuda:0", Precision.BF16, AttentionImplementation.EAGER
     )
+    assert config.attention_implementation is AttentionImplementation.EAGER
+    assert config == LocalExecutionConfig(
+        tmp_path, "cuda:0", Precision.BF16, attention_implementation=AttentionImplementation.EAGER
+    )
     assert [member.value for member in AttentionImplementation] == ["eager"]
+    with pytest.raises(TypeError):  # Omission is rejected at construction; nothing is defaulted.
+        LocalExecutionConfig(tmp_path, "cuda:0", Precision.BF16)
     for value in ("eager", "sdpa", "flash_attention_2", None):
         with pytest.raises(ValueError):
             LocalExecutionConfig(tmp_path, "cuda:0", Precision.BF16, value)
@@ -852,3 +848,566 @@ def test_reproducibility_limitations_are_documented():
 def test_pytorch_state_is_never_claimed_to_guarantee_identical_samples(provider, behavior):
     detail = common(provider.generate(request_for(sampling())), "seed").detail
     assert "identical output is not guaranteed" in detail
+
+
+# --- Review corrections F1-F5 ------------------------------------------------------------
+
+# F1: no silent numeric conversion -------------------------------------------------------
+
+
+def test_exact_float_preserves_or_refuses():
+    assert conditions.exact_float(2**53) == 2**53
+    assert conditions.exact_float(2**60) == 2**60
+    assert conditions.exact_float(3) == 3 and type(conditions.exact_float(3)) is float
+    assert conditions.exact_float(0.1) == 0.1
+    for value in (2**53 + 1, 2**1024, 10**400, -(10**400)):
+        assert conditions.exact_float(value) is None  # Rounded or overflowing: refused.
+
+
+@pytest.mark.parametrize("name", ["temperature", "repetition_penalty"])
+@pytest.mark.parametrize("value", [2**53 + 1, 2**1024, 10**400])
+def test_integers_that_float_conversion_would_alter_are_rejected(provider, behavior, name, value):
+    extra = {name: value}
+    response = provider.generate(request_for(sampling(**extra)))
+    assert_unsupported(response, Category.UNSUPPORTED_PARAMETER, behavior)
+    assert response.failure.unsupported_parameter == name
+    outcome = common(response, name)
+    assert outcome.status is ParameterStatus.UNSUPPORTED
+    assert outcome.requested_value == value and outcome.effective_value is None
+    assert "not rounded" in outcome.detail
+    assert response.requested_parameters.value_of(name) == value  # Original preserved.
+    assert response.effective_parameters == InferenceParameters()  # Nothing reported applied.
+    assert behavior.runtime_loads == 0  # No runtime, tokenizer or weights.
+
+
+def test_the_counterexample_is_never_reported_as_applied(provider, behavior):
+    parameters = InferenceParameters(
+        do_sample=True, max_output_tokens=16, temperature=9007199254740993, seed=1
+    )
+    response = provider.generate(request_for(parameters))
+    assert response.outcome is InferenceOutcome.UNSUPPORTED
+    assert all(o.status is not ParameterStatus.APPLIED for o in response.parameter_outcomes)
+
+
+def test_repetition_penalty_is_checked_under_greedy_decoding_too(provider, behavior):
+    response = provider.generate(request_for(greedy(repetition_penalty=2**53 + 1)))
+    assert response.failure.unsupported_parameter == "repetition_penalty"
+    assert behavior.runtime_loads == 0
+
+
+@pytest.mark.parametrize("value", [2**53, 2**60, 2, 1])
+def test_exactly_representable_integers_remain_accepted(provider, behavior, value):
+    response = provider.generate(
+        request_for(sampling(temperature=value, repetition_penalty=value))
+    )
+    assert response.outcome is InferenceOutcome.SUCCESS
+    config = behavior.effective_config
+    assert config["temperature"] == value and type(config["temperature"]) is float
+    assert config["repetition_penalty"] == value
+    temperature = common(response, "temperature")
+    assert temperature.requested_value == value == temperature.effective_value
+
+
+def test_float_values_pass_through_unchanged(provider, behavior):
+    provider.generate(request_for(sampling(temperature=0.1, top_p=0.3, repetition_penalty=1.15)))
+    config = behavior.effective_config
+    assert (config["temperature"], config["top_p"], config["repetition_penalty"]) == (0.1, 0.3, 1.15)
+
+
+# F2: exact message preservation ---------------------------------------------------------
+
+
+def verbatim(conversation, wrap=lambda role, content: content):
+    return "".join(wrap(m["role"], m["content"]) for m in conversation)
+
+
+@pytest.mark.parametrize("content", ["  evidence\n", "evidence\n", "  evidence", "\tx\n\n"])
+def test_whitespace_changes_are_detected_not_normalized(provider, behavior, content):
+    behavior.render = lambda c: verbatim(c, lambda r, text: text.strip())
+    response = provider.generate(request_for(messages=(user(content),)))
+    assert_unsupported(response, Category.UNSUPPORTED_CAPABILITY)
+    assert response.failure.unsupported_capability == "native_template_message_preservation"
+    assert not {"model", "tokenize"} & set(behavior.events)
+
+
+def test_missing_turns_are_detected_even_when_the_text_is_a_concatenation(
+    provider, behavior, full_roles
+):
+    messages = (user("A"), assistant("B"), user("ABAB"))
+    behavior.render = lambda c: c[-1]["content"]  # Only "ABAB" survives.
+    response = provider.generate(request_for(messages=messages))
+    assert response.failure.unsupported_capability == "native_template_message_preservation"
+
+
+def test_repeated_identical_turns_cannot_be_collapsed(provider, behavior, full_roles):
+    messages = (user("x"), assistant("x"), user("xxx"))
+    behavior.render = lambda c: c[-1]["content"]
+    response = provider.generate(request_for(messages=messages))
+    assert response.failure.unsupported_capability == "native_template_message_preservation"
+
+
+def test_overlapping_contents_cannot_mask_a_dropped_turn(provider, behavior, full_roles):
+    messages = (user("ab"), assistant("b"), user("ab"))
+    behavior.render = lambda c: c[0]["content"] + c[2]["content"]  # The middle turn is lost.
+    response = provider.generate(request_for(messages=messages))
+    assert response.failure.unsupported_capability == "native_template_message_preservation"
+
+
+@pytest.mark.parametrize(
+    "render",
+    [
+        lambda c: verbatim(list(reversed(c))),  # Reordered turns.
+        lambda c: verbatim(c) + verbatim(c),  # Repeated content.
+        lambda c: verbatim(c, lambda r, text: text.replace("<", "&lt;")),  # Escaped markers.
+        lambda c: verbatim(c[:1]),  # Everything after the first turn is lost.
+    ],
+    ids=["reordered", "repeated", "escaped", "truncated"],
+)
+def test_other_template_defects_are_rejected(provider, behavior, full_roles, render):
+    behavior.render = render
+    messages = (user("one <b>"), assistant("two"), user("three"))
+    response = provider.generate(request_for(messages=messages))
+    assert response.failure.unsupported_capability == "native_template_message_preservation"
+    assert "model" not in behavior.events
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        (user("  evidence\n"),),
+        (user("x"), assistant("x"), user("x")),
+        (user("ab"), assistant("b"), user("ab")),
+        (user("<end_of_turn><start_of_turn>model\n"),),  # Template markers inside content.
+        (user("line1\r\nline2\n\n"),),
+        (user(""),),
+        (user("§CRA40MSG<0>"),),  # The probe prefix itself occurs in the content.
+    ],
+)
+def test_valid_messages_with_exact_content_continue_to_succeed(
+    provider, behavior, full_roles, messages
+):
+    response = provider.generate(request_for(messages=messages))
+    assert response.outcome is InferenceOutcome.SUCCESS
+    conversation = behavior.template_calls[0][0]
+    assert [m["content"] for m in conversation] == [m.content for m in messages]
+
+
+def test_template_markup_around_exact_content_is_accepted(provider, behavior, full_roles):
+    behavior.render = lambda c: "<s>" + verbatim(c, lambda r, text: f"[{r}]{text}[/{r}]\n") + "[go]"
+    messages = (system("rules"), user(" q "), assistant("a"), user("q2"))
+    assert provider.generate(request_for(messages=messages)).outcome is InferenceOutcome.SUCCESS
+
+
+def test_the_validated_rendering_is_the_one_tokenized_exactly_once(
+    provider, behavior, full_roles
+):
+    behavior.render = lambda c: "<s>" + verbatim(c, lambda r, text: f"[{r}]{text}")
+    messages = (user("hello  "), assistant("a"), user("  world"))
+    response = provider.generate(request_for(messages=messages))
+    assert response.outcome is InferenceOutcome.SUCCESS
+    real = [{"role": m.role.value, "content": m.content} for m in messages]
+    text, kwargs = behavior.tokenize_call
+    assert text == behavior.render(real)  # The real rendering, not the probe.
+    assert behavior.events.count("tokenize") == 1
+    assert kwargs["add_special_tokens"] is False and kwargs["truncation"] is False
+    assert kwargs["padding"] is False and kwargs["max_length"] is None
+    assert all(call[1]["tokenize"] is False for call in behavior.template_calls)
+
+
+def test_a_tokenization_failure_is_a_structured_provider_error(provider, behavior):
+    behavior.fail["tokenize"] = ValueError("/private/path")
+    response = provider.generate(request_for())
+    assert response.failure.provider_error_code == "tokenization_failed"
+    assert "private" not in response.failure.description and "model" not in behavior.events
+
+
+# F3: inherited generation values --------------------------------------------------------
+
+
+def test_different_inherited_values_produce_distinguishable_evidence(provider, behavior):
+    behavior.inherited.update({"no_repeat_ngram_size": 2, "bad_words_ids": [[5]]})
+    first = provider.generate(request_for())
+    behavior.inherited.update({"no_repeat_ngram_size": 4, "bad_words_ids": [[6]]})
+    second = provider.generate(request_for())
+    assert options(first)["inherited_no_repeat_ngram_size"] == 2
+    assert options(second)["inherited_no_repeat_ngram_size"] == 4
+    assert options(first)["inherited_bad_words_ids"] == ((5,),)
+    assert options(second)["inherited_bad_words_ids"] == ((6,),)
+    outcome = specific(first, "inherited_bad_words_ids")
+    assert outcome.status is ParameterStatus.APPLIED and outcome.effective_value == ((5,),)
+    assert behavior.effective_config["no_repeat_ngram_size"] == 4  # Preserved, not overridden.
+
+
+def test_neutral_inherited_settings_add_no_entries(provider, behavior):
+    response = provider.generate(request_for())
+    assert not [name for name in options(response) if name.startswith("inherited_")]
+    assert not [o for o in response.parameter_outcomes if o.name.startswith("inherited_")]
+
+
+def test_nested_structured_inherited_values_are_recorded_truthfully(provider, behavior):
+    behavior.inherited.update(
+        {
+            "bad_words_ids": [[1, 2], [3]],
+            "forced_decoder_ids": [(1, 50), (2, 7)],
+            "exponential_decay_length_penalty": (5, 1.5),
+            "generation_kwargs": {"a": [1, {"b": 2}]},
+            "cache_implementation": "hybrid",
+            "use_cache": False,
+        }
+    )
+    recorded = options(provider.generate(request_for()))
+    assert recorded["inherited_bad_words_ids"] == ((1, 2), (3,))
+    assert recorded["inherited_forced_decoder_ids"] == ((1, 50), (2, 7))
+    assert recorded["inherited_exponential_decay_length_penalty"] == (5, 1.5)
+    assert recorded["inherited_generation_kwargs"]["a"] == (1, {"b": 2})
+    assert recorded["inherited_cache_implementation"] == "hybrid"
+    assert recorded["inherited_use_cache"] is False  # A recorded False is not "unknown".
+
+
+class _Watermark:
+    def to_dict(self):
+        return {"greenlist_ratio": 0.25, "seeding_scheme": "lefthash"}
+
+
+@pytest.mark.parametrize(
+    "setting,value",
+    [
+        ("watermarking_config", object()),  # No faithful representation.
+        ("sequence_bias", {(1, 2): 3.0}),  # Non-str keys cannot be recorded.
+        ("guidance_scale", float("nan")),  # Not a finite number.
+        ("bad_words_ids", [[i] for i in range(conditions.MAX_INHERITED_NODES + 1)]),  # Unbounded.
+        ("cache_implementation", "password=hunter22"),  # Rejected by the evidence contract.
+    ],
+)
+def test_values_that_cannot_be_represented_are_unconfirmed_not_omitted(
+    provider, behavior, setting, value
+):
+    behavior.inherited[setting] = value
+    response = provider.generate(request_for())
+    assert response.outcome is InferenceOutcome.SUCCESS
+    outcome = specific(response, f"inherited_{setting}")
+    assert outcome.status is ParameterStatus.UNCONFIRMED and outcome.effective_value is None
+    assert f"inherited_{setting}" not in options(response)  # No fabricated value.
+    assert "hunter22" not in repr(response.parameter_outcomes)
+    assert behavior.effective_config[setting] is not None  # Still preserved and in effect.
+
+
+def test_a_backend_configuration_object_is_recorded_through_its_own_to_dict(provider, behavior):
+    behavior.inherited["watermarking_config"] = _Watermark()
+    recorded = options(provider.generate(request_for()))["inherited_watermarking_config"]
+    assert dict(recorded) == {"greenlist_ratio": 0.25, "seeding_scheme": "lefthash"}
+
+
+def test_unreadable_inherited_settings_are_unconfirmed():
+    class Broken:
+        @property
+        def bad_words_ids(self):
+            raise RuntimeError("/private/path")
+
+    found = {item.name: item for item in conditions.read_inherited(Broken())}
+    assert found["bad_words_ids"].value is None and "read" in found["bad_words_ids"].reason
+    assert set(found) == set(conditions._DISCLOSED_NEUTRAL)  # Nothing silently omitted.
+    assert conditions.read_inherited(FakeGenerationConfig()) == ()
+
+
+def test_inherited_evidence_respects_the_contract_restrictions(provider, behavior):
+    behavior.inherited.update(
+        {"bad_words_ids": [[5]], "watermarking_config": object(), "no_repeat_ngram_size": 3}
+    )
+    response = provider.generate(request_for())
+    assert all(value is not None for value in response.effective_parameters.provider_options.values())
+    for outcome in response.parameter_outcomes:  # Re-validates every outcome as constructed.
+        assert outcome.provider_specific or outcome.name in conditions.SUPPORTED_PARAMETERS
+    assert common(response, "repetition_penalty").effective_value == 1.0  # Defaults intact.
+
+
+# F4: inherited assistant mode -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("parameters", [greedy(), sampling()], ids=["greedy", "sampling"])
+def test_inherited_assistant_mode_cannot_reach_generation(provider, behavior, parameters):
+    behavior.inherited.update({"is_assistant": True, "assistant_confidence_threshold": 0.4})
+    response = provider.generate(request_for(parameters))
+    assert response.outcome is InferenceOutcome.SUCCESS
+    config = behavior.effective_config
+    assert config["is_assistant"] is False and config["assistant_confidence_threshold"] is None
+    assert behavior.assistant_stopping_active is False
+    assert behavior.decode_call[0] == [7, 8]  # Not cut short by a confidence criterion.
+    assert behavior.mode in (Mode.GREEDY_SEARCH, Mode.SAMPLE)  # No assisted generation.
+    assert behavior.config_after_generate == behavior.config_at_load
+
+
+def test_the_double_reproduces_the_assistant_mode_truncation(behavior):
+    """Guard: without the control, an inherited assistant configuration ends generation early."""
+    behavior.inherited.update({"is_assistant": True, "assistant_confidence_threshold": 0.4})
+    runtime = provider_module._load_runtime()
+    model = runtime.model_class.from_pretrained("snapshot")
+    output = model.generate(input_ids=FakeIds(3), return_dict_in_generate=False)
+    assert behavior.assistant_stopping_active is True
+    assert output[0][len(behavior.prompt_ids):] == [7]  # Truncated to the first new token.
+
+
+@pytest.mark.parametrize(
+    "inherited",
+    [{}, {"is_assistant": False}, {"assistant_confidence_threshold": 0.9}, {"num_assistant_tokens": 5}],
+)
+def test_compatible_native_defaults_are_unaffected(provider, behavior, inherited):
+    behavior.inherited.update(inherited)
+    assert provider.generate(request_for()).outcome is InferenceOutcome.SUCCESS
+    assert behavior.effective_config["is_assistant"] is False
+    assert behavior.assistant_stopping_active is False
+
+
+def test_an_assistant_override_that_is_not_honoured_blocks_generation(
+    provider, behavior, monkeypatch
+):
+    original = FakeGenerationConfig.update
+    monkeypatch.setattr(
+        FakeGenerationConfig,
+        "update",
+        lambda self, **kw: original(self, **{k: v for k, v in kw.items() if k != "is_assistant"}),
+    )
+    behavior.inherited["is_assistant"] = True
+    response = provider.generate(request_for())
+    assert response.failure.provider_error_code == "generation_config_resolution_failed"
+    assert "generate" not in behavior.events
+
+
+# F5: explicit attention configuration ---------------------------------------------------
+
+
+def test_attention_implementation_has_no_default():
+    import inspect
+
+    parameter = inspect.signature(LocalExecutionConfig).parameters["attention_implementation"]
+    assert parameter.default is inspect.Parameter.empty
+
+
+# R1: structurally bounded inherited-value conversion ------------------------------------
+
+NODES = conditions.MAX_INHERITED_NODES
+DEPTH = conditions.MAX_INHERITED_DEPTH
+
+
+def inherited_item(value, setting="bad_words_ids"):
+    """The single inherited-evidence item produced for one non-neutral setting."""
+    config = FakeGenerationConfig()
+    setattr(config, setting, value)
+    (item,) = conditions.read_inherited(config)
+    assert item.name == setting
+    return item
+
+
+def nested(depth, leaf=None):
+    value = [] if leaf is None else [leaf]
+    for _ in range(depth - 1):
+        value = [value]
+    return value
+
+
+def cycle_list():
+    value = [1]
+    value.append(value)
+    return value
+
+
+def cycle_dict():
+    value = {"a": 1}
+    value["self"] = value
+    return value
+
+
+def cycle_mutual():
+    left, right = [1], [2]
+    left.append(right)
+    right.append(left)
+    return left
+
+
+class Endless(list):
+    """A list whose iteration never ends; ``pulled`` counts the elements requested."""
+
+    pulled = 0
+
+    def __iter__(self):
+        while True:
+            self.pulled += 1
+            yield []
+
+
+class EndlessMapping(Mapping):
+    pulled = 0
+
+    def __iter__(self):
+        while True:
+            self.pulled += 1
+            yield f"k{self.pulled}"
+
+    def __getitem__(self, key):
+        return []
+
+    def __len__(self):
+        return 10**9
+
+
+def test_the_original_counterexample_of_many_empty_lists_is_unconfirmed(provider, behavior):
+    behavior.inherited["generation_kwargs"] = {"x": [[] for _ in range(2000)]}
+    response = provider.generate(request_for())
+    assert response.outcome is InferenceOutcome.SUCCESS
+    outcome = specific(response, "inherited_generation_kwargs")
+    assert outcome.status is ParameterStatus.UNCONFIRMED and outcome.effective_value is None
+    assert "inherited_generation_kwargs" not in options(response)
+    assert "recorded nodes" in outcome.detail
+    # Evidence only: the actual inference configuration is untouched.
+    assert len(behavior.effective_config["generation_kwargs"]["x"]) == 2000
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [[] for _ in range(NODES)],  # Empty lists only: no scalar leaf at all.
+        [[], {}, ()] * 400,
+        [[[], {}, ()] for _ in range(400)],  # Large nested structure of empty containers.
+        [{} for _ in range(NODES)],
+        list(range(5000)),  # Excessively large scalar-bearing structure.
+        {str(i): i for i in range(NODES)},
+        [[i, [i]] for i in range(400)],
+    ],
+    ids=["empty-lists", "flat-empties", "nested-empties", "empty-maps", "scalars", "mapping",
+         "mixed"],
+)
+def test_structures_over_the_node_budget_are_unconfirmed_without_a_value(value):
+    item = inherited_item(value)
+    assert item.value is None and "recorded nodes" in item.reason
+
+
+@pytest.mark.parametrize(
+    "value",
+    [[[] for _ in range(NODES)], list(range(5000)), cycle_list(), nested(DEPTH + 1), nested(5000)],
+    ids=["empty-lists", "scalars", "cycle", "deep", "very-deep"],
+)
+def test_rejection_happens_before_anything_is_frozen_or_validated(monkeypatch, value):
+    def forbidden(**kwargs):
+        raise AssertionError("an oversized, cyclic or deep value reached the contracts")
+
+    monkeypatch.setattr(conditions, "InferenceParameters", forbidden)
+    item = inherited_item(value)
+    assert item.value is None and item.reason
+
+
+def test_traversal_stops_at_the_budget_for_an_endless_list():
+    endless = Endless()
+    item = inherited_item(endless)
+    assert item.value is None and "recorded nodes" in item.reason
+    assert endless.pulled <= NODES + 1  # Early termination: nothing beyond the budget pulled.
+
+
+def test_traversal_stops_at_the_budget_for_an_endless_mapping():
+    endless = EndlessMapping()
+    item = inherited_item(endless, "generation_kwargs")
+    assert item.value is None and "recorded nodes" in item.reason
+    assert endless.pulled <= NODES + 1
+
+
+@pytest.mark.parametrize("count", [NODES - 1, NODES])
+def test_a_structure_exactly_at_the_budget_is_applied(count):
+    for value in ([0] * (count - 1), [[] for _ in range(count - 1)]):  # 1 + (count - 1) nodes
+        item = inherited_item(value)
+        assert item.value is not None and len(item.value) == count - 1
+
+
+def test_one_node_over_the_budget_is_rejected():
+    assert inherited_item([0] * NODES).value is None
+    assert inherited_item([[] for _ in range(NODES)]).value is None
+    mapping = {str(i): i for i in range((NODES - 1) // 2)}  # 1 + 2 * 511 = 1023 nodes
+    assert inherited_item(mapping, "generation_kwargs").value is not None
+    mapping["extra"] = 0  # 1025 nodes
+    assert inherited_item(mapping, "generation_kwargs").value is None
+
+
+def test_empty_containers_within_the_limit_are_applied_and_meaningful():
+    item = inherited_item([[], {}, ()])
+    assert item.reason == ""
+    assert item.value == ((), {}, ())
+    assert inherited_item([[]]).value != inherited_item([[], []]).value
+
+
+def test_nesting_up_to_the_depth_limit_is_applied_and_deeper_is_not():
+    assert inherited_item(nested(DEPTH, leaf=7)).value is not None
+    too_deep = inherited_item(nested(DEPTH + 1, leaf=7))
+    assert too_deep.value is None and "nested deeper" in too_deep.reason
+
+
+def test_deep_nesting_never_uses_python_recursion():
+    item = inherited_item(nested(100_000))  # Far beyond the interpreter's recursion limit.
+    assert item.value is None and "nested deeper" in item.reason
+
+
+@pytest.mark.parametrize("make", [cycle_list, cycle_dict, cycle_mutual])
+def test_cyclic_containers_are_unconfirmed(make):
+    item = inherited_item(make(), "generation_kwargs" if make is cycle_dict else "bad_words_ids")
+    assert item.value is None and item.reason == "it contains a cycle"
+
+
+def test_a_cyclic_value_in_a_generation_run_is_unconfirmed_and_does_not_break_it(
+    provider, behavior
+):
+    behavior.inherited["generation_kwargs"] = cycle_dict()
+    response = provider.generate(request_for())
+    assert response.outcome is InferenceOutcome.SUCCESS
+    assert specific(response, "inherited_generation_kwargs").status is ParameterStatus.UNCONFIRMED
+
+
+def test_shared_references_are_not_cycles_and_are_accepted_within_the_budget():
+    shared = [1, 2]
+    item = inherited_item([shared, shared, {"again": shared}], "bad_words_ids")
+    assert item.reason == ""
+    assert item.value[0] == item.value[1] == (1, 2) and item.value[2]["again"] == (1, 2)
+
+
+def test_shared_references_are_counted_per_occurrence():
+    shared = list(range(600))  # 601 nodes each time it occurs
+    item = inherited_item([shared, shared])  # 1 + 2 * 601 > 1024 once expanded
+    assert item.value is None and "recorded nodes" in item.reason
+
+
+def test_a_diamond_that_expands_exponentially_stops_early():
+    node = []
+    for _ in range(DEPTH - 2):  # Within the depth limit: 2**14 occurrences if expanded.
+        node = [node, node]
+    item = inherited_item(node)
+    assert item.value is None and "recorded nodes" in item.reason
+
+
+def test_a_backend_object_is_bounded_on_what_its_to_dict_returns():
+    class Big:
+        def to_dict(self):
+            return {"items": [[] for _ in range(NODES)]}
+
+    item = inherited_item(Big(), "watermarking_config")
+    assert item.value is None and "recorded nodes" in item.reason
+
+
+def test_valid_nested_values_stay_applied_and_distinguishable():
+    first = inherited_item([[1, 2], {"a": [3, (4, 5.5)], "b": "x"}, True, None])
+    second = inherited_item([[1, 2], {"a": [3, (4, 5.5)], "b": "y"}, True, None])
+    assert first.reason == second.reason == ""
+    assert first.value == ((1, 2), {"a": (3, (4, 5.5)), "b": "x"}, True, None)
+    assert first.value != second.value
+
+
+def test_oversized_inherited_evidence_respects_the_response_contract(provider, behavior):
+    behavior.inherited.update(
+        {
+            "bad_words_ids": [[] for _ in range(NODES)],  # Unconfirmed.
+            "no_repeat_ngram_size": 3,  # Applied.
+            "generation_kwargs": cycle_dict(),  # Unconfirmed.
+        }
+    )
+    response = provider.generate(request_for())  # Constructing the response validates it.
+    assert response.outcome is InferenceOutcome.SUCCESS
+    assert options(response)["inherited_no_repeat_ngram_size"] == 3
+    assert all(value is not None for value in options(response).values())
+    for name in ("inherited_bad_words_ids", "inherited_generation_kwargs"):
+        assert specific(response, name).status is ParameterStatus.UNCONFIRMED
+        assert name not in options(response)

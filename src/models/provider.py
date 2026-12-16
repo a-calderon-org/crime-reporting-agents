@@ -109,17 +109,18 @@ from ._conditions import (
     build_evidence,
     check_context,
     context_unknown_failure,
-    disclose_inherited,
     effective_context_limit,
     expected_mode,
     generation_overrides,
     read_architectural_limit,
+    read_inherited,
     read_tokenizer_file_limit,
     resolve_decoding,
     role_declarations,
     role_profile,
     special_token_value,
-    template_preserves_messages,
+    rendering_preserves_messages,
+    sentinel_conversation,
     unsupported_capability,
     validate_messages,
 )
@@ -158,9 +159,8 @@ class AttentionImplementation(StrEnum):
 class LocalExecutionConfig:
     """Explicit, immutable local execution conditions.
 
-    Nothing is detected or selected automatically. Cache root, device and precision
-    must be stated; the attention implementation is stated as the approved initial
-    ``EAGER`` unless another supported value is given. The values are candidate
+    Nothing is defaulted, detected or selected automatically: the caller states every
+    field, including the attention implementation. The values are candidate
     conditions, not verified runtime capabilities.
 
     Attributes:
@@ -174,7 +174,7 @@ class LocalExecutionConfig:
     cache_root: Path
     device: str
     precision: Precision
-    attention_implementation: AttentionImplementation = AttentionImplementation.EAGER
+    attention_implementation: AttentionImplementation
 
     def __post_init__(self) -> None:
         if not isinstance(self.cache_root, Path):
@@ -353,7 +353,10 @@ class LocalModelProvider:
         provider = LocalModelProvider(
             catalog=catalog,
             execution_config=LocalExecutionConfig(
-                cache_root=Path("/path/to/hf/cache"), device="cuda:0", precision=Precision.BF16
+                cache_root=Path("/path/to/hf/cache"),
+                device="cuda:0",
+                precision=Precision.BF16,
+                attention_implementation=AttentionImplementation.EAGER,
             ),
         )
         greedy = InferenceParameters(max_output_tokens=64, do_sample=False)
@@ -497,34 +500,44 @@ class LocalModelProvider:
                 {"role": message.role.value, "content": message.content}
                 for message in request.messages
             ]
-            rendered = _guarded(
-                lambda: tokenizer.apply_chat_template(
-                    conversation, add_generation_prompt=True, tokenize=False
-                ),
-                "template_preparation_failed",
-                "The conversation could not be prepared with the native chat template.",
-                template_rejection=True,
-            )
-            if type(rendered) is not str or not template_preserves_messages(
-                rendered, request.messages
+
+            def render(chat: Any) -> Any:
+                return _guarded(
+                    lambda: tokenizer.apply_chat_template(
+                        chat, add_generation_prompt=True, tokenize=False
+                    ),
+                    "template_preparation_failed",
+                    "The conversation could not be prepared with the native chat template.",
+                    template_rejection=True,
+                )
+
+            # The rendering that is validated is the one that is tokenized, exactly once.
+            rendered = render(conversation)
+            probe, prefix = sentinel_conversation(request.messages)
+            skeleton = render(probe)
+            if (
+                type(rendered) is not str
+                or type(skeleton) is not str
+                or not rendering_preserves_messages(request.messages, skeleton, prefix, rendered)
             ):
                 raise _Failure(
                     _unsupported_capability(
                         "native_template_message_preservation",
-                        "The native chat template does not carry every supplied message.",
+                        "The native chat template does not carry every supplied message "
+                        "exactly, in order, without altering its content.",
                     )
                 )
             encoded = _guarded(
-                lambda: tokenizer.apply_chat_template(
-                    conversation,
-                    add_generation_prompt=True,
-                    tokenize=True,
-                    return_dict=True,
+                lambda: tokenizer(
+                    rendered,
+                    padding=False,
+                    truncation=False,
+                    max_length=None,
+                    add_special_tokens=False,
                     return_tensors="pt",
                 ),
-                "template_preparation_failed",
-                "The conversation could not be prepared with the native chat template.",
-                template_rejection=True,
+                "tokenization_failed",
+                "The rendered conversation could not be tokenized.",
             )
             input_tokens = _guarded(
                 lambda: _token_count(encoded),
@@ -598,7 +611,7 @@ class LocalModelProvider:
                 device=device,
                 eos_token_id=special_token_value(getattr(resolved, "eos_token_id", None)),
                 pad_token_id=special_token_value(getattr(resolved, "pad_token_id", None)),
-                inherited_settings=disclose_inherited(resolved),
+                inherited=read_inherited(resolved),
                 seed_established=plan.seed is not None,
                 context_limit=limit,
                 num_beams=resolved.num_beams,

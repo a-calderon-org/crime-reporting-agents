@@ -47,32 +47,32 @@ from src.contracts.models import (
     ParameterStatus,
     SupportStatus,
 )
-from src.models import LocalExecutionConfig, LocalModelProvider, Precision
+from src.models import AttentionImplementation, LocalExecutionConfig, LocalModelProvider, Precision
 
 
 # --- 7.1 Construction and conformance ----------------------------------------------------
 
 
 def test_config_is_explicit_immutable_and_validated(tmp_path):
-    config = LocalExecutionConfig(tmp_path, "cuda:0", Precision.BF16)
+    config = LocalExecutionConfig(tmp_path, "cuda:0", Precision.BF16, AttentionImplementation.EAGER)
     with pytest.raises(dataclasses.FrozenInstanceError):
         config.device = "cuda:1"
     for args in (("cuda",), ("cpu",), ("auto",), ("cuda:x",), ("cuda:0 ",), ("mps",)):
         with pytest.raises(ValueError):
-            LocalExecutionConfig(tmp_path, args[0], Precision.BF16)
+            LocalExecutionConfig(tmp_path, args[0], Precision.BF16, AttentionImplementation.EAGER)
     for precision in ("fp16", "bf16", None):
         with pytest.raises(ValueError):
-            LocalExecutionConfig(tmp_path, "cuda:0", precision)
+            LocalExecutionConfig(tmp_path, "cuda:0", precision, AttentionImplementation.EAGER)
     with pytest.raises(TypeError):
-        LocalExecutionConfig("cache", "cuda:0", Precision.BF16)
+        LocalExecutionConfig("cache", "cuda:0", Precision.BF16, AttentionImplementation.EAGER)
     with pytest.raises(TypeError):
-        LocalExecutionConfig(tmp_path, 0, Precision.BF16)
+        LocalExecutionConfig(tmp_path, 0, Precision.BF16, AttentionImplementation.EAGER)
     with pytest.raises(TypeError):
         LocalExecutionConfig(tmp_path)  # No implicit device or precision.
 
 
 def test_provider_requires_catalog_and_config(tmp_path):
-    config = LocalExecutionConfig(tmp_path, "cuda:0", Precision.BF16)
+    config = LocalExecutionConfig(tmp_path, "cuda:0", Precision.BF16, AttentionImplementation.EAGER)
     with pytest.raises(TypeError):
         LocalModelProvider({"catalog": 1}, config)
     with pytest.raises(TypeError):
@@ -86,7 +86,7 @@ def test_provider_conforms_structurally_and_loads_nothing(monkeypatch, tmp_path)
         raise AssertionError("runtime must not be loaded")
 
     monkeypatch.setattr(provider_module, "_load_runtime", forbidden)
-    provider = LocalModelProvider(CATALOG, LocalExecutionConfig(tmp_path, "cuda:0", Precision.BF16))
+    provider = LocalModelProvider(CATALOG, LocalExecutionConfig(tmp_path, "cuda:0", Precision.BF16, AttentionImplementation.EAGER))
     protocol: type = ModelProvider
     for name in ("get_capabilities", "generate"):
         expected = inspect.signature(getattr(protocol, name))
@@ -140,7 +140,7 @@ def test_capability_lookup_rejects_unauthorized_models(provider, model, category
 def test_capability_lookup_missing_and_invalid_snapshots(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
-    missing = LocalModelProvider(CATALOG, LocalExecutionConfig(empty, "cuda:0", Precision.BF16))
+    missing = LocalModelProvider(CATALOG, LocalExecutionConfig(empty, "cuda:0", Precision.BF16, AttentionImplementation.EAGER))
     with pytest.raises(CapabilityLookupError) as caught:
         missing.get_capabilities(MODEL)
     assert caught.value.failure.category is InferenceFailureCategory.MODEL_UNAVAILABLE
@@ -148,7 +148,7 @@ def test_capability_lookup_missing_and_invalid_snapshots(tmp_path):
 
     bad = tmp_path / "bad"
     bad.write_text("not a directory")
-    invalid = LocalModelProvider(CATALOG, LocalExecutionConfig(bad, "cuda:0", Precision.BF16))
+    invalid = LocalModelProvider(CATALOG, LocalExecutionConfig(bad, "cuda:0", Precision.BF16, AttentionImplementation.EAGER))
     with pytest.raises(CapabilityLookupError) as caught:
         invalid.get_capabilities(MODEL)
     assert caught.value.failure.category is InferenceFailureCategory.PROVIDER_ERROR
@@ -238,15 +238,20 @@ def test_successful_generation_preserves_input_and_returns_only_the_continuation
     request = request_for()
     response = provider.generate(request)
     assert isinstance(response, ModelResponse)
-    conversation, kwargs = behavior.template_call
+    conversation, kwargs = behavior.template_calls[0]
     assert conversation == [{"role": "user", "content": PROMPT}]  # Unchanged, unstripped.
-    assert kwargs == {
-        "add_generation_prompt": True,
-        "tokenize": True,
-        "return_dict": True,
+    assert kwargs == {"add_generation_prompt": True, "tokenize": False}  # Native template.
+    # The validated rendering is tokenized once: no extra special tokens, no truncation.
+    assert [call for call in behavior.events if call == "tokenize"] == ["tokenize"]
+    text, tokenize_kwargs = behavior.tokenize_call
+    assert text == behavior.render(conversation)
+    assert tokenize_kwargs == {
+        "padding": False,
+        "truncation": False,
+        "max_length": None,
+        "add_special_tokens": False,
         "return_tensors": "pt",
-    }  # Native template; no truncation or max_length requested.
-    assert "truncation" not in kwargs and "max_length" not in kwargs
+    }
     assert behavior.eval_called and behavior.generated_in_inference_mode is True
     # Only the inputs and one explicit request-local configuration reach generate().
     assert set(behavior.generate_kwargs) == {"input_ids", "attention_mask", "generation_config"}
@@ -431,13 +436,13 @@ def test_non_text_decode_result_fails(provider, behavior):
 def test_missing_and_invalid_snapshots_are_returned_as_failures(tmp_path, behavior):
     root = tmp_path / "c"
     root.mkdir()
-    provider = LocalModelProvider(CATALOG, LocalExecutionConfig(root, "cuda:0", Precision.BF16))
+    provider = LocalModelProvider(CATALOG, LocalExecutionConfig(root, "cuda:0", Precision.BF16, AttentionImplementation.EAGER))
     response = provider.generate(request_for())
     assert response.failure.category is InferenceFailureCategory.MODEL_UNAVAILABLE
     assert str(root) not in response.failure.description
     file_root = tmp_path / "file"
     file_root.write_text("x")
-    provider = LocalModelProvider(CATALOG, LocalExecutionConfig(file_root, "cuda:0", Precision.BF16))
+    provider = LocalModelProvider(CATALOG, LocalExecutionConfig(file_root, "cuda:0", Precision.BF16, AttentionImplementation.EAGER))
     assert provider.generate(request_for()).failure.category is InferenceFailureCategory.PROVIDER_ERROR
     assert behavior.events == []
 

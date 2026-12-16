@@ -19,7 +19,10 @@ Nothing is silently adjusted: every rejection is a structured failure.
 """
 
 import json
+import re
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -109,6 +112,27 @@ class DecodingPlan:
     seed: int | None
 
 
+# Parameters the backend requires as floats (``TemperatureLogitsWarper``,
+# ``TopPLogitsWarper`` and ``RepetitionPenaltyLogitsProcessor`` in Transformers 4.46.3).
+_FLOAT_PARAMETERS = ("temperature", "top_p", "repetition_penalty")
+
+
+def exact_float(value: float | int) -> float | None:
+    """``value`` as a ``float`` if that preserves it exactly, else ``None``.
+
+    Python compares an ``int`` and a ``float`` by exact mathematical value, so a rounded
+    conversion (for example ``2**53 + 1``) or an overflowing one is detected, never
+    accepted. ``float`` values pass through unchanged.
+    """
+    if type(value) is float:
+        return value
+    try:
+        converted = float(value)
+    except OverflowError:
+        return None
+    return converted if converted == value else None
+
+
 def _parameter_rejection(name: str, provider_specific: bool, p: InferenceParameters) -> str | None:
     """Reason a *stated* parameter cannot be honoured, or ``None``."""
     if provider_specific or name in _UNSUPPORTED_PARAMETERS:
@@ -117,6 +141,11 @@ def _parameter_rejection(name: str, provider_specific: bool, p: InferenceParamet
         return "Sampling-only parameter; incompatible with do_sample=False."
     if name == "temperature" and p.do_sample is True and p.temperature <= 0:
         return "Sampling requires a positive temperature; it is not converted to greedy decoding."
+    if name in _FLOAT_PARAMETERS and exact_float(p.value_of(name)) is None:
+        return (
+            "The value cannot be represented exactly as the floating-point number the backend "
+            "requires; it is not rounded."
+        )
     if name == "seed" and not 0 <= p.seed <= MAX_SEED:
         return "The seed is outside the supported range 0 to 2**64-1; it is not remapped."
     return None
@@ -196,6 +225,9 @@ def resolve_decoding(parameters: InferenceParameters) -> DecodingPlan:
 #   penalty_alpha                  with top_k > 1 selects contrastive search
 #   prompt_lookup_num_tokens       selects assisted generation
 #   dola_layers                    selects DoLa decoding
+#   is_assistant                   with a positive assistant_confidence_threshold, makes
+#                                  _get_stopping_criteria add a ConfidenceCriteria that
+#                                  can end ordinary generation early
 # Beam-only settings are reset to neutral values because validate() flags them when
 # num_beams == 1. Sampling warpers (temperature, top_k, top_p, min_p, typical_p,
 # epsilon_cutoff, eta_cutoff) are applied by the backend only when do_sample is true;
@@ -213,6 +245,8 @@ _CONTROLLED_NEUTRAL: dict[str, Any] = {
     "force_words_ids": None,
     "prompt_lookup_num_tokens": None,
     "dola_layers": None,
+    "is_assistant": False,
+    "assistant_confidence_threshold": None,
     "early_stopping": False,
     "num_beam_groups": 1,
     "diversity_penalty": 0.0,
@@ -232,8 +266,11 @@ _CONTROLLED_NEUTRAL: dict[str, Any] = {
 GREEDY_MODE = "greedy_search"
 SAMPLING_MODE = "sample"
 
-# Inherited settings that are preserved (not overridden) but disclosed when they differ
-# from their neutral value. Each maps to the values that mean "no effect".
+# Inherited settings that are preserved (not overridden). Each maps to the values that
+# mean "no effect". A setting that differs is recorded with its resolved value in the
+# provider-specific evidence (``inherited_<name>``); a neutral one is omitted, so an
+# absent entry means "read and neutral". A setting that cannot be read or represented
+# faithfully is recorded as unconfirmed, never omitted.
 _DISCLOSED_NEUTRAL: dict[str, tuple[Any, ...]] = {
     "no_repeat_ngram_size": (0, None),
     "encoder_no_repeat_ngram_size": (0, None),
@@ -251,19 +288,34 @@ _DISCLOSED_NEUTRAL: dict[str, tuple[Any, ...]] = {
     "guidance_scale": (None, 1),
     "token_healing": (False, None),
     "watermarking_config": (None,),
+    "use_cache": (True, None),
+    "cache_implementation": (None,),
+    "cache_config": (None,),
+    "generation_kwargs": ({}, None),
 }
+#: Structural budget of one recorded inherited value: every scalar, every container
+#: (including empty ones) and every mapping key, counted once per occurrence.
+MAX_INHERITED_NODES = 1024
+#: Maximum nesting of containers in one recorded inherited value.
+MAX_INHERITED_DEPTH = 16
 _ABSENT = object()
 
 
 def generation_overrides(plan: DecodingPlan) -> dict[str, Any]:
     """Request-local ``GenerationConfig`` values for a validated plan.
 
-    Numeric parameters are passed as ``float`` where the backend requires it; that
-    changes only the representation, not the requested value.
+    Numeric parameters are passed as ``float`` where the backend requires it. Resolution
+    has already rejected every value for which that would not be exact, so only the
+    representation changes, never the value.
     """
 
     def real(value: float | int | None) -> float | None:
-        return None if value is None else float(value)
+        if value is None:
+            return None
+        converted = exact_float(value)
+        if converted is None:  # Unreachable after resolve_decoding; never round silently.
+            raise ValueError("numeric value is not exactly representable")
+        return converted
 
     return {
         **_CONTROLLED_NEUTRAL,
@@ -285,25 +337,120 @@ def _is_neutral(value: Any, neutral: tuple[Any, ...]) -> bool:
         if candidate is None or isinstance(candidate, bool):
             if value is candidate:
                 return True
-        elif type(value) in (int, float) and value == candidate:
+        elif type(value) in (int, float) and type(candidate) in (int, float):
+            if value == candidate:
+                return True
+        elif type(value) is type(candidate) and value == candidate:
             return True
     return False
 
 
-def disclose_inherited(config: Any) -> tuple[str, ...] | None:
-    """Names of preserved inherited settings that differ from their neutral value.
+@dataclass(frozen=True)
+class InheritedValue:
+    """One preserved inherited setting that remains in effect.
 
-    Returns ``None`` when a setting cannot be read, so the caller reports the
-    condition as unconfirmed rather than as empty.
+    ``value`` is the resolved, frozen structured value, or ``None`` when it could not
+    be established or represented faithfully (``reason`` then says why).
     """
-    present = []
+
+    name: str
+    value: Any = None
+    reason: str = ""
+
+
+def _structural_rejection(value: Any) -> str | None:
+    """Why ``value`` is outside the structural bounds, or ``None`` if it is within them.
+
+    A single iterative pass over the raw value, run before anything is frozen or copied.
+    Children are pulled lazily one at a time, so a huge or endless container is never
+    materialized and traversal stops at the first node over ``MAX_INHERITED_NODES``.
+    Every scalar, container and mapping key is counted per occurrence (a container
+    referenced twice is counted twice, because that is the work serialization would
+    do). A container that contains itself is rejected, as is nesting deeper than
+    ``MAX_INHERITED_DEPTH``; neither uses Python recursion. A repeated reference that is
+    not a cycle is accepted while the budget holds.
+    """
+    nodes = 0
+    active: set[int] = set()  # Containers on the current path, to detect real cycles.
+    stack: list[tuple[int | None, Iterator[Any]]] = [(None, iter((value,)))]
+    while stack:
+        owner, children = stack[-1]
+        try:
+            node = next(children)
+        except StopIteration:
+            stack.pop()
+            active.discard(owner)
+            continue
+        except Exception:
+            return "it could not be traversed"
+        nodes += 1
+        if nodes > MAX_INHERITED_NODES:
+            return f"it exceeds the bound of {MAX_INHERITED_NODES} recorded nodes"
+        if node is None or isinstance(node, (bool, int, float, str)):
+            continue
+        if not isinstance(node, (list, tuple, Mapping)):
+            return "it contains a value of an unsupported type"
+        if id(node) in active:
+            return "it contains a cycle"
+        if len(stack) > MAX_INHERITED_DEPTH:
+            return f"it is nested deeper than {MAX_INHERITED_DEPTH} levels"
+        active.add(id(node))
+        try:
+            iterator = chain.from_iterable(node.items()) if isinstance(node, Mapping) else iter(node)
+        except Exception:
+            return "it could not be traversed"
+        stack.append((id(node), iterator))
+    return None
+
+
+def _represent(name: str, value: Any) -> tuple[Any, str]:
+    """Frozen structured form of an inherited value, or ``(None, reason)``.
+
+    Containers and primitives are kept as they are (lists become tuples). A backend
+    configuration object is represented only through its own ``to_dict()``, whose own
+    cost is not bounded here: the structural bounds apply to what it returns. The raw
+    value must first pass :func:`_structural_rejection`, so nothing oversized, cyclic
+    or too deep is ever frozen, copied or validated, and must then be accepted by the
+    existing contracts as a provider-specific value; otherwise it is not represented.
+    """
+    if not isinstance(value, (bool, int, float, str, list, tuple, Mapping)):
+        to_dict = getattr(value, "to_dict", None)
+        if not callable(to_dict):
+            return None, "its type has no faithful structured representation"
+        try:
+            value = to_dict()
+        except Exception:
+            return None, "the backend object could not be converted"
+    rejection = _structural_rejection(value)
+    if rejection is not None:
+        return None, rejection
+    key = f"inherited_{name}"
+    try:
+        frozen = InferenceParameters(provider_options={key: value}).provider_options[key]
+        ParameterOutcome(key, ParameterStatus.APPLIED, effective_value=frozen, provider_specific=True)
+    except (TypeError, ValueError, RecursionError):
+        return None, "it is not a structured value the evidence contract accepts"
+    return frozen, ""
+
+
+def read_inherited(config: Any) -> tuple[InheritedValue, ...]:
+    """Preserved inherited settings that differ from neutral, with their resolved values.
+
+    A setting that cannot be read or represented is returned with ``value=None`` so the
+    caller reports it as unconfirmed; none is silently omitted.
+    """
+    found = []
     for name, neutral in _DISCLOSED_NEUTRAL.items():
-        value = getattr(config, name, _ABSENT)
+        try:
+            value = getattr(config, name, _ABSENT)
+        except Exception:
+            value = _ABSENT
         if value is _ABSENT:
-            return None
-        if not _is_neutral(value, neutral):
-            present.append(name)
-    return tuple(present)
+            found.append(InheritedValue(name, None, "the setting could not be read"))
+        elif not _is_neutral(value, neutral):
+            frozen, reason = _represent(name, value)
+            found.append(InheritedValue(name, frozen, reason))
+    return tuple(found)
 
 
 def special_token_value(value: Any) -> int | tuple[int, ...] | None:
@@ -442,23 +589,42 @@ def validate_messages(messages: tuple[ModelMessage, ...], profile: RoleProfile) 
         )
 
 
-def template_preserves_messages(rendered: str, messages: tuple[ModelMessage, ...]) -> bool:
-    """Whether every message's text appears, in order, in the rendered prompt.
+def sentinel_conversation(
+    messages: tuple[ModelMessage, ...],
+) -> tuple[list[dict[str, str]], str]:
+    """A probe conversation with the same roles and a unique sentinel as each content.
 
-    Templates may strip surrounding whitespace, so the comparison uses stripped
-    content. This detects a template that discards or reorders supplied content;
-    it cannot prove that roles were not reinterpreted (see ``RoleProfile``).
+    The sentinel prefix is extended until no supplied content contains it, so the
+    probe's rendering reveals the template's content-independent markup.
     """
-    position = 0
-    for message in messages:
-        text = message.content.strip()
-        if not text:
-            continue
-        found = rendered.find(text, position)
-        if found < 0:
-            return False
-        position = found + len(text)
-    return True
+    prefix = "\u00a7CRA40MSG"
+    while any(prefix in message.content for message in messages):
+        prefix += "\u00a7"
+    probe = [
+        {"role": message.role.value, "content": f"{prefix}<{index}>"}
+        for index, message in enumerate(messages)
+    ]
+    return probe, prefix
+
+
+def rendering_preserves_messages(
+    messages: tuple[ModelMessage, ...], skeleton: str, prefix: str, actual: str
+) -> bool:
+    """Whether ``actual`` is the template's markup around the exact supplied contents.
+
+    ``skeleton`` is the rendering of :func:`sentinel_conversation`. Every sentinel must
+    occur exactly once and in order, and substituting the exact original contents into
+    the skeleton must reproduce ``actual`` byte for byte. This rejects a template that
+    trims, escapes, drops, repeats, merges or reorders supplied content, without
+    normalizing whitespace or searching for substrings. It cannot show that a role was
+    not reinterpreted (see ``RoleProfile``) or that the markup itself is appropriate.
+    """
+    pattern = re.compile(re.escape(prefix) + r"<(\d+)>")
+    found = [int(match.group(1)) for match in pattern.finditer(skeleton)]
+    if found != list(range(len(messages))):
+        return False
+    expected = pattern.sub(lambda match: messages[int(match.group(1))].content, skeleton)
+    return expected == actual
 
 
 # --- D06: context limit ------------------------------------------------------------------
@@ -560,7 +726,7 @@ class ExecutionFacts:
     device: str | None
     eos_token_id: int | tuple[int, ...] | None
     pad_token_id: int | None
-    inherited_settings: tuple[str, ...] | None
+    inherited: tuple[InheritedValue, ...]
     seed_established: bool
     context_limit: ContextLimit
     num_beams: int
@@ -662,10 +828,13 @@ def build_evidence(
     specific("pad_token_id", facts.pad_token_id, "Native padding token, preserved.",
              "Not set natively; the backend may resolve it from eos_token_id during generation "
              "preparation, which is not observable here.")
-    specific("inherited_generation_settings", facts.inherited_settings,
-             "Preserved native settings that differ from their neutral value (names only); an "
-             "empty tuple means none.",
-             "An inherited generation setting could not be read.")
+    for item in facts.inherited:
+        specific(
+            f"inherited_{item.name}",
+            item.value,
+            "Preserved native setting that remains in effect; its resolved value.",
+            f"Preserved native setting whose value is not established: {item.reason}.",
+        )
     specific("context_limit_tokens", facts.context_limit.tokens,
              f"Enforced limit; origin: {facts.context_limit.origin}.")
 

@@ -14,7 +14,7 @@ from runtime_doubles import (
 from synthetic_models import REV_A, REV_B, make_snapshot
 
 import src.models.provider as provider_module
-from src.models import LocalExecutionConfig, LocalModelProvider, Precision
+from src.models import AttentionImplementation, LocalExecutionConfig, LocalModelProvider, Precision
 
 
 @pytest.fixture(autouse=True)
@@ -62,4 +62,4 @@ def cache(tmp_path):
 
 @pytest.fixture
 def provider(cache):
-    return LocalModelProvider(CATALOG, LocalExecutionConfig(cache, "cuda:0", Precision.BF16))
+    return LocalModelProvider(CATALOG, LocalExecutionConfig(cache, "cuda:0", Precision.BF16, AttentionImplementation.EAGER))

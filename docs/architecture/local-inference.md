@@ -125,7 +125,7 @@ provider = LocalModelProvider(
         cache_root=Path("/path/to/hf/cache"),  # explicit, never defaulted
         device="cuda:0",                       # explicit CUDA device
         precision=Precision.BF16,              # explicit weight precision
-        attention_implementation=AttentionImplementation.EAGER,  # explicit (the default)
+        attention_implementation=AttentionImplementation.EAGER,  # explicit, required
     ),
 )
 response = provider.generate(
@@ -138,7 +138,7 @@ response = provider.generate(
 )
 ```
 
-`LocalExecutionConfig` is immutable. Device, precision, and attention implementation are never selected implicitly: no automatic detection, CPU fallback, precision conversion, FP16, quantization, offloading, SDPA or FlashAttention fallback, or distributed execution. `cuda:0`, BF16, and eager attention are candidate conditions, not verified capabilities. Eager is the only `AttentionImplementation`; the field defaults to it so that existing three-argument construction stays valid, and no other value exists to select. Unsupported values raise `ValueError` at construction. Constructing or importing the provider loads nothing.
+`LocalExecutionConfig` is immutable. Device, precision, and attention implementation are never selected implicitly: no automatic detection, CPU fallback, precision conversion, FP16, quantization, offloading, SDPA or FlashAttention fallback, or distributed execution. `cuda:0`, BF16, and eager attention are candidate conditions, not verified capabilities. Eager is the only `AttentionImplementation`. The field has no default: omitting it raises `TypeError` at construction, so the condition is always stated by the caller. Unsupported values raise `ValueError` at construction. Constructing or importing the provider loads nothing.
 
 ### Local-only loading and runtime isolation
 
@@ -173,7 +173,7 @@ The Transformers behavior described below was reviewed against the 4.46.3 source
 | `stop_sequences` | Unsupported in CRA-40 |
 | Provider options | Unsupported; nothing a consumer states is forwarded to Transformers |
 
-Support for a parameter does not mean support for every value or combination. Beyond the contract's structural validation, the provider rejects a positive-temperature violation under sampling (temperature zero is not converted to greedy decoding), sampling-only parameters stated with `do_sample=False`, and seeds outside `0` to `2**64-1` (PyTorch would remap negative seeds, which would modify the requested value). Integer values of `temperature`, `top_p`, and `repetition_penalty` reach the backend as floats; the value is unchanged.
+Support for a parameter does not mean support for every value or combination. Beyond the contract's structural validation, the provider rejects a positive-temperature violation under sampling (temperature zero is not converted to greedy decoding), sampling-only parameters stated with `do_sample=False`, and seeds outside `0` to `2**64-1` (PyTorch would remap negative seeds, which would modify the requested value). The backend requires `temperature`, `top_p`, and `repetition_penalty` as floats. An integer is converted only if the float is exactly equal; an integer that would be rounded (for example `2**53 + 1`) or overflows is rejected before anything is loaded with `UNSUPPORTED_PARAMETER` and an `UNSUPPORTED` outcome. A value is never rounded, and the requested value is never altered.
 
 #### Greedy and sampling policy
 
@@ -198,10 +198,10 @@ For each request the provider deep-copies the loaded model's own `generation_con
 | Kind | Settings |
 |---|---|
 | Controlled per request | `do_sample`, `max_new_tokens`, `temperature`, `top_p`, `top_k`, `repetition_penalty`, `num_beams=1`, `num_return_sequences=1`, `return_dict_in_generate=False` |
-| Controlled to exclude other strategies | `penalty_alpha`, `constraints`, `force_words_ids`, `prompt_lookup_num_tokens`, `dola_layers` cleared; beam-only `early_stopping`, `num_beam_groups`, `diversity_penalty`, `length_penalty` neutral (so neither strategy becomes beam, contrastive, constrained, assisted, or DoLa decoding) |
+| Controlled to exclude other strategies | `penalty_alpha`, `constraints`, `force_words_ids`, `prompt_lookup_num_tokens`, `dola_layers` cleared; beam-only `early_stopping`, `num_beam_groups`, `diversity_penalty`, `length_penalty` neutral (so neither strategy becomes beam, contrastive, constrained, assisted, or DoLa decoding); `is_assistant=False` and `assistant_confidence_threshold` cleared, because in 4.46.3 an assistant-mode configuration with a positive threshold adds a confidence stopping criterion that can end ordinary generation early |
 | Controlled so an undeclared filter cannot alter sampling | `min_p` cleared, `typical_p=1.0`, `epsilon_cutoff=0.0`, `eta_cutoff=0.0` |
 | Controlled so an inherited value cannot contradict the output budget | `min_length=0`, `min_new_tokens`, `max_time`, `stop_strings` cleared |
-| Preserved, disclosed when non-neutral | `no_repeat_ngram_size`, `encoder_no_repeat_ngram_size`, `encoder_repetition_penalty`, `bad_words_ids`, `sequence_bias`, `suppress_tokens`, `begin_suppress_tokens`, `forced_bos_token_id`, `forced_eos_token_id`, `forced_decoder_ids`, `exponential_decay_length_penalty`, `renormalize_logits`, `remove_invalid_values`, `guidance_scale`, `token_healing`, `watermarking_config` (recorded by name only in `inherited_generation_settings`) |
+| Preserved, recorded with their resolved value when non-neutral | `no_repeat_ngram_size`, `encoder_no_repeat_ngram_size`, `encoder_repetition_penalty`, `bad_words_ids`, `sequence_bias`, `suppress_tokens`, `begin_suppress_tokens`, `forced_bos_token_id`, `forced_eos_token_id`, `forced_decoder_ids`, `exponential_decay_length_penalty`, `renormalize_logits`, `remove_invalid_values`, `guidance_scale`, `token_healing`, `watermarking_config`, `use_cache`, `cache_implementation`, `cache_config`, `generation_kwargs` (one `inherited_<setting>` entry each; see [evidence](#requested-and-effective-parameter-evidence)) |
 | Preserved | Special tokens (`eos_token_id`, `pad_token_id`, `bos_token_id`) and cache settings such as a model's native `cache_implementation`; `eos_token_id` and `pad_token_id` are recorded when set |
 | Not observable | `pad_token_id` left unset natively is resolved from `eos_token_id` by the backend during generation preparation; that value is reported as unconfirmed |
 
@@ -209,9 +209,9 @@ Sampling filters (`temperature`, `top_k`, `top_p`, `min_p`, `typical_p`, `epsilo
 
 #### Message roles and native chat templates
 
-The tokenizer's own chat template from the exact authorized snapshot is used with the generation prompt and no truncation, with the original roles, order, and content. There is no fallback template, no role conversion, and no domain prompt construction. The provider does not claim tokenization equivalence: semantically equivalent messages produce different token counts on different tokenizers, and constructing equivalent benchmark inputs belongs to downstream consumers.
+The tokenizer's own chat template from the exact authorized snapshot is used with the generation prompt, with the original roles, order, and content. There is no fallback template, no role conversion, and no domain prompt construction. The provider does not claim tokenization equivalence: semantically equivalent messages produce different token counts on different tokenizers, and constructing equivalent benchmark inputs belongs to downstream consumers.
 
-A supported sequence is an optional leading `SYSTEM` message followed by strictly alternating `USER` and `ASSISTANT` turns that begin and end with `USER`. `SYSTEM` and `ASSISTANT` are accepted only for a model whose exact `(model_id, revision)` has a role profile with that role established. Anything else is rejected before any model is loaded with `UNSUPPORTED_CAPABILITY`: `message_role` (a role without established support), `message_sequence` (invalid order), `message_content` (content a template would trim), `native_chat_template` (none exists), `native_template_message_profile` (the template raised its own rejection), or `native_template_message_preservation` (the rendered prompt lacks a supplied message or reorders it; this check cannot prove that a role was not reinterpreted).
+A supported sequence is an optional leading `SYSTEM` message followed by strictly alternating `USER` and `ASSISTANT` turns that begin and end with `USER`. `SYSTEM` and `ASSISTANT` are accepted only for a model whose exact `(model_id, revision)` has a role profile with that role established. Anything else is rejected before any model is loaded with `UNSUPPORTED_CAPABILITY`: `message_role` (a role without established support), `message_sequence` (invalid order), `message_content` (content a template would trim), `native_chat_template` (none exists), `native_template_message_profile` (the template raised its own rejection), or `native_template_message_preservation` (see below).
 
 | Candidate (pinned revision) | `USER` | `SYSTEM` | `ASSISTANT` | Evidence |
 |---|---|---|---|---|
@@ -220,6 +220,8 @@ A supported sequence is an optional leading `SYSTEM` message followed by strictl
 | `mistralai/Mistral-7B-Instruct-v0.3` | Supported | Unsupported | Supported, alternating only | The pinned template was inspected. It accepts a leading system message but merges it into the final user turn (`[INST] <system>\n\n<user>[/INST]`), relocating and combining it. After that, roles must alternate, `ASSISTANT` content is trimmed (content with surrounding whitespace is therefore rejected, not altered), and it defines no separate generation prompt (the `[/INST]` ending serves). |
 
 `USER` for Gemma and Llama is the accepted CRA-39 single-message profile and is not new template evidence. Their `SYSTEM` and `ASSISTANT` support stays unknown and such messages are rejected, not guessed, until CRA-42 inspects the actual cached templates; the Gemma 2 requirement in this document is unchanged. Mistral's `[TOOL_CALLS]` and tool roles are out of scope: only the three contract roles exist.
+
+#Preservation is verified exactly, without whitespace normalization or substring search. The provider renders the real conversation once and a probe conversation of the same roles whose contents are unique sentinels. The probe's rendering is the template's content-independent markup. It must contain every sentinel exactly once and in order, and substituting the exact supplied contents into it must reproduce the real rendering byte for byte. That rejects a template that trims or escapes content, drops, repeats, merges, or reorders turns, regardless of repeated or overlapping message text. The validated rendering is then tokenized once, with `add_special_tokens=False` and without truncation or padding, as 4.46.3's own `apply_chat_template` does, so the checked text is the tokenized text. A template that inherently alters content (for example by trimming) therefore makes a request with such content unsupported instead of silently transforming it. Whether the Gemma and Llama templates do so is unknown until CRA-42. The check cannot show that a role was not reinterpreted, and it does not judge the template's own markup.
 
 #### Context-limit enforcement
 
@@ -247,7 +249,7 @@ Requested parameters are returned untouched. Effective values come only from the
 | `UNCONFIRMED` | Not available; no value is fabricated |
 | `NOT_APPLICABLE` | Does not participate: sampling parameters under greedy decoding; `seed` when none was requested |
 
-Provider-specific evidence (these names are not accepted as request options): `decoding_strategy`, `num_beams`, `num_return_sequences`, `return_dict_in_generate`, `weight_precision`, `attention_implementation`, `device`, `eos_token_id`, `pad_token_id`, `inherited_generation_settings`, and `context_limit_tokens`. The finish reason stays `UNKNOWN`, there are no usage measurements, and no prompt, output, backend object, or absolute path is recorded.
+Provider-specific evidence (these names are not accepted as request options): `decoding_strategy`, `num_beams`, `num_return_sequences`, `return_dict_in_generate`, `weight_precision`, `attention_implementation`, `device`, `eos_token_id`, `pad_token_id`, `context_limit_tokens`, and one `inherited_<setting>` entry for each preserved inherited setting that differs from its neutral value. Each such entry carries the resolved value as a bounded structured value (lists become tuples, mappings need `str` keys, and a backend object is represented only through its own `to_dict()`). The bound is structural and is enforced during a single iterative traversal before anything is frozen or copied: at most 1,024 nodes, counting every scalar, every container (empty ones included) and every mapping key once per occurrence (a repeated reference is counted each time), and at most 16 levels of nesting. Traversal stops at the first node over the budget, uses no Python recursion, and rejects a container that contains itself. A repeated reference that is not a cycle is accepted while within the budget. A setting that cannot be read or represented faithfully, exceeds the bound, is cyclic or too deep, or is rejected by the evidence contract is reported as `UNCONFIRMED` with no value. The bounds apply to what a backend object's `to_dict()` returns; the cost of `to_dict()` itself is not bounded, and the size of a single string is not limited. A neutral setting adds no entry, so an absent entry means "read and neutral". Not every possible backend setting is recorded: only the fixed, listed set that can affect the supported execution path. The finish reason stays `UNKNOWN`, there are no usage measurements, and no prompt, output, backend object, or absolute path is recorded.
 
 #### Precision and attention
 
@@ -263,7 +265,7 @@ The model loads with explicit `torch_dtype` BF16 and `attn_implementation="eager
 | Undeclared, disabled, or invalid model; missing snapshot or artifacts | `FAILED`, `MODEL_UNAVAILABLE` |
 | Invalid, unsafe, or unreadable cache | `FAILED`, `PROVIDER_ERROR` |
 | Offline prerequisite or runtime unavailable | `FAILED`, `PROVIDER_ERROR` |
-| Tokenizer or model loading, device placement, template, generation configuration, seeding or restoration, generation, or decoding failure; effective precision, attention, or device mismatch | `FAILED`, `PROVIDER_ERROR` |
+| Tokenizer or model loading, device placement, template, tokenization, generation configuration, seeding or restoration, generation, or decoding failure; effective precision, attention, or device mismatch | `FAILED`, `PROVIDER_ERROR` |
 | Out of memory (`OutOfMemoryError`, `MemoryError`) | `FAILED`, `RESOURCE_EXHAUSTED` |
 
 Descriptions are fixed English text with a stable `provider_error_code`; backend exception text, paths, prompts, and generated content are never included. Process-interruption exceptions are not caught. Comprehensive resource-failure classification belongs to CRA-41.

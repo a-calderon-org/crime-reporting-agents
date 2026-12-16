@@ -206,6 +206,7 @@ class Behavior:
         self.model_args = None
         self.template_call = None  # The last (tokenizing) template call.
         self.template_calls = []
+        self.tokenize_call = None
         self.render = lambda conversation: "".join(
             f"<{m['role']}>{m['content']}" for m in conversation
         )
@@ -229,6 +230,7 @@ class Behavior:
         self.rng_at_generate = None
         self.torch_calls = []
         self.ignore_cuda_seed = False  # manual_seed silently does nothing
+        self.assistant_stopping_active = None
 
     def maybe_fail(self, stage):
         if stage in self.fail:
@@ -272,6 +274,13 @@ def build_runtime(b: Behavior):
             b.maybe_fail("template")
             if kwargs.get("tokenize") is False:
                 return b.render(conversation)
+            b.input_ids = FakeIds(len(b.prompt_ids))
+            return {"input_ids": b.input_ids, "attention_mask": FakeIds(len(b.prompt_ids))}
+
+        def __call__(self, text, **kwargs):
+            b.events.append("tokenize")
+            b.tokenize_call = (text, kwargs)
+            b.maybe_fail("tokenize")
             b.input_ids = FakeIds(len(b.prompt_ids))
             return {"input_ids": b.input_ids, "attention_mask": FakeIds(len(b.prompt_ids))}
 
@@ -349,7 +358,14 @@ def build_runtime(b: Behavior):
             b.config_after_generate = self.generation_config.to_dict()
             if b.mode == Mode.CONSTRAINED_BEAM_SEARCH and cfg.num_beams < 2:
                 raise RuntimeError("constrained beam search requires multiple beams")
-            sequences = [b.prompt_ids + b.new_ids]
+            # 4.46.3 _get_stopping_criteria: an assistant-mode configuration adds a
+            # ConfidenceCriteria that can end generation after the first new token.
+            threshold = cfg.assistant_confidence_threshold
+            b.assistant_stopping_active = bool(
+                cfg.is_assistant and threshold is not None and threshold > 0
+            )
+            new_ids = b.new_ids[:1] if b.assistant_stopping_active else b.new_ids
+            sequences = [b.prompt_ids + new_ids]
             if cfg.return_dict_in_generate:
                 return GenerateOutput(sequences)
             return sequences
